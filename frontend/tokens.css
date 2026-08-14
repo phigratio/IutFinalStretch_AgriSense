@@ -1,3 +1,4 @@
+/* Hallmark · macrostructure: Narrative Workflow · tone: utilitarian · anchor hue: cobalt · theme: Cobalt field semantics · enrichment: none · critique: P5 H4 E4 S5 R4 V5 · contrast: pass (40–41) · nav/footer: existing app shell · slop: pass (42–45) · honest: pass (46) · chrome: pass (47) · tokens: pass (48) · responsive/mobile: pass (34, 49–57) · icons: pass (30) */
 :root {
   --color-portal-paper: oklch(98.5% 0.004 250);
   --color-portal-surface: oklch(100% 0.002 250);

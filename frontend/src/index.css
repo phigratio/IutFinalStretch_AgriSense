@@ -53,6 +53,11 @@
 }
 
 @layer base {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
   body {
     @apply bg-gray-50 font-outfit text-gray-900 dark:bg-gray-900 dark:text-gray-100;
   }

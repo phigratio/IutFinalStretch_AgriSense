@@ -1,5 +1,12 @@
 [
   {
+    "date": "2026-08-15",
+    "macrostructure": "Narrative Workflow",
+    "theme": "Cobalt field semantics",
+    "enrichment": "none",
+    "brief": "Tabbed AgriSense weather report with crop decisions and a filtered season timeline"
+  },
+  {
     "date": "2026-07-24",
     "macrostructure": "Workbench",
     "theme": "Cobalt-adapted",

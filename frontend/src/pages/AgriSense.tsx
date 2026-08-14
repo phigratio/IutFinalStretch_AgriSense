@@ -24,9 +24,10 @@ import { getOnboardingMe } from "../api/onboarding.js";
 import { transcribeVoice } from "../api/voice.js";
 import { diagnoseLeaf } from "../api/vision.js";
 import { useAuth } from "../context/AuthContext.js";
+import { useLanguage } from "../context/LanguageContext.js";
 import AgriSenseChat from "../components/agrisense/AgriSenseChat.js";
 import {
-  focusedStageMeta,
+  getFocusedStageMeta,
   initialAgentText,
   languageLabels,
   stageLabels,
@@ -56,12 +57,14 @@ import {
 
 export default function AgriSense() {
   const { user } = useAuth();
+  const { language: uiLanguage, setLanguage: setUiLanguage } = useLanguage();
   const [searchParams, setSearchParams] = useSearchParams();
-  const [language, setLanguage] = useState<Language>("en");
+  const [languageOverride, setLanguageOverride] = useState<"banglish" | null>(null);
+  const language: Language = languageOverride ?? uiLanguage;
   const [messages, setMessages] = useState<ChatMessage[]>([
     {
       role: "agent",
-      text: initialAgentText.en,
+      text: initialAgentText[uiLanguage],
     },
   ]);
   const [input, setInput] = useState("");
@@ -143,16 +146,25 @@ export default function AgriSense() {
       setSessionId(stored.sessionId);
       setFarmerId(stored.farmerId);
       setFarmId(stored.farmId);
-      if (stored.language) setLanguage(stored.language);
+      if (stored.language === "banglish") setLanguageOverride("banglish");
     } catch {
       localStorage.removeItem("agrisense.sessionContext");
     }
   }, []);
 
   useEffect(() => {
+    setLanguageOverride(null);
+  }, [uiLanguage]);
+
+  useEffect(() => {
     if (!sessionId && !farmerId && !farmId) return;
     localStorage.setItem("agrisense.sessionContext", JSON.stringify({ sessionId, farmerId, farmId, language }));
   }, [sessionId, farmerId, farmId, language]);
+
+  useEffect(() => {
+    document.documentElement.lang = language === "bn" ? "bn" : "en";
+    document.documentElement.classList.toggle("lang-bn", language === "bn");
+  }, [language]);
 
   useEffect(() => {
     let cancelled = false;
@@ -499,7 +511,7 @@ export default function AgriSense() {
   }
 
   const isFullStage = activeStage === "full";
-  const stageMeta = focusedStageMeta[activeStage];
+  const stageMeta = getFocusedStageMeta(activeStage, language);
   const canRunFocusedStage = activeStage !== "trace" && activeStage !== "context" && activeStage !== "scheduler" && activeStage !== "scenario";
   // Farmers get a clean chat + results view. The full judge-facing workspace
   // (rubric strip, workflow grid, memory/trace/workspace panels) is opt-in via
@@ -534,7 +546,7 @@ export default function AgriSense() {
 
       <div className="mb-5 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h1 className="text-2xl font-semibold text-gray-900 dark:text-white">
+          <h1 className="min-w-0 text-2xl font-semibold text-gray-900 [overflow-wrap:anywhere] dark:text-white">
             {stageMeta.title}
           </h1>
           <p className="mt-1 text-sm text-gray-500 dark:text-gray-400">
@@ -547,12 +559,14 @@ export default function AgriSense() {
               key={option}
               type="button"
               onClick={() => {
-                setLanguage(option);
+                setLanguageOverride(option === "banglish" ? "banglish" : null);
+                if (option !== "banglish") setUiLanguage(option);
                 if (messages.length === 1 && messages[0]?.role === "agent") {
                   setMessages([{ role: "agent", text: initialAgentText[option] }]);
                 }
               }}
-              className={`rounded-md px-3 py-1.5 text-xs font-medium ${
+              aria-pressed={language === option}
+              className={`min-h-11 whitespace-nowrap rounded-md px-3 py-1.5 text-xs font-medium outline-2 outline-offset-2 outline-transparent focus-visible:outline-brand-500 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50 ${
                 language === option
                   ? "bg-brand-500 text-white"
                   : "text-gray-600 hover:bg-gray-50 dark:text-gray-300 dark:hover:bg-white/[0.06]"
@@ -576,9 +590,9 @@ export default function AgriSense() {
           type="button"
           onClick={() => void submitMessage(buildProfileMessage(onboardingProfile))}
           disabled={loading}
-          className="mb-4 w-full rounded-lg bg-brand-500 px-4 py-3 text-sm font-semibold text-white hover:bg-brand-600 disabled:opacity-60"
+          className="mb-4 w-full rounded-lg bg-brand-500 px-4 py-3 text-sm font-semibold text-white outline-2 outline-offset-2 outline-transparent hover:bg-brand-600 focus-visible:outline-brand-500 active:translate-y-px disabled:cursor-not-allowed disabled:opacity-50"
         >
-          {loading ? "..." : `🌱 Get advice for my farm${onboardingProfile.locationText ? ` (${onboardingProfile.locationText})` : ""}`}
+          {loading ? "..." : `Get advice for my farm${onboardingProfile.locationText ? ` (${onboardingProfile.locationText})` : ""}`}
         </button>
       )}
 
@@ -686,6 +700,8 @@ export default function AgriSense() {
             scenarioResult={scenarioResult}
             loading={loading}
             onSimulateScenario={runScenario}
+            language={language}
+            onSelectStage={selectStage}
           />
         </main>
 

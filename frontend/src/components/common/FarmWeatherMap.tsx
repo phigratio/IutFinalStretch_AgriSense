@@ -19,21 +19,27 @@ interface FarmWeatherMapProps {
   cropLabel?: string;
   riskLabel?: string;
   className?: string;
+  language?: "en" | "bn" | "banglish";
+  showSummary?: boolean;
 }
 
 export default function FarmWeatherMap({
-  title = "Farm Map",
+  title,
   profile,
   weather,
   cropLabel,
   riskLabel,
   className = "",
+  language = "en",
+  showSummary = true,
 }: FarmWeatherMapProps) {
   const mapEl = useRef<HTMLDivElement | null>(null);
   const mapRef = useRef<L.Map | null>(null);
   const markerRef = useRef<L.Marker | null>(null);
   const point = useMemo(() => resolvePoint(profile, weather), [profile, weather]);
   const summary = useMemo(() => summarizeWeather(weather), [weather]);
+  const copy = mapCopy[language];
+  const resolvedTitle = title ?? copy.farmMap;
 
   useEffect(() => {
     if (!point || !mapEl.current) return;
@@ -54,13 +60,13 @@ export default function FarmWeatherMap({
     mapRef.current.setView(latLng, point.source === "profile" ? 12 : 10);
 
     const popup = [
-      `<strong>${escapeHtml(profile?.locationText ?? weather?.locationText ?? "Farm location")}</strong>`,
-      cropLabel ? `Crop: ${escapeHtml(cropLabel)}` : undefined,
-      summary ? `7-day rain: ${summary.rain7dMm} mm` : undefined,
-      summary ? `Temp: ${summary.minTempC}-${summary.maxTempC}C` : undefined,
-      summary?.humidityPct ? `Humidity: ${summary.humidityPct}%` : undefined,
-      riskLabel ? `Risk: ${escapeHtml(riskLabel)}` : undefined,
-      `Source: ${point.source === "profile" ? "farm profile" : weather?.provider ?? "weather geocode"}`,
+      `<strong>${escapeHtml(profile?.locationText ?? weather?.locationText ?? copy.farmLocation)}</strong>`,
+      cropLabel ? `${copy.crop}: ${escapeHtml(cropLabel)}` : undefined,
+      summary ? `${copy.rain7d}: ${summary.rain7dMm} mm` : undefined,
+      summary ? `${copy.temp}: ${summary.minTempC}–${summary.maxTempC}°C` : undefined,
+      summary?.humidityPct ? `${copy.humidity}: ${summary.humidityPct}%` : undefined,
+      riskLabel ? `${copy.risk}: ${escapeHtml(riskLabel)}` : undefined,
+      `${copy.source}: ${point.source === "profile" ? copy.profileCoordinates : weather?.provider ?? copy.weatherCoordinates}`,
     ].filter(Boolean).join("<br />");
 
     if (!markerRef.current) {
@@ -72,7 +78,7 @@ export default function FarmWeatherMap({
 
     const resize = window.setTimeout(() => mapRef.current?.invalidateSize(), 120);
     return () => window.clearTimeout(resize);
-  }, [point, profile?.locationText, weather, cropLabel, riskLabel, summary]);
+  }, [point, profile?.locationText, weather, cropLabel, riskLabel, summary, copy]);
 
   useEffect(() => () => {
     mapRef.current?.remove();
@@ -84,9 +90,9 @@ export default function FarmWeatherMap({
     <section className={`rounded-lg border border-gray-200 bg-white p-4 dark:border-gray-800 dark:bg-white/[0.03] ${className}`}>
       <div className="flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between">
         <div>
-          <h2 className="text-sm font-semibold text-gray-900 dark:text-white">{title}</h2>
+          <h2 className="text-sm font-bold text-gray-900 dark:text-white">{resolvedTitle}</h2>
           <p className="mt-1 text-xs text-gray-500 dark:text-gray-400">
-            {point ? `${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)} · ${point.source === "profile" ? "profile coordinates" : "weather geocode"}` : "Coordinates are not available yet."}
+            {point ? `${point.latitude.toFixed(4)}, ${point.longitude.toFixed(4)} · ${point.source === "profile" ? copy.profileCoordinates : copy.weatherCoordinates}` : copy.noCoordinates}
           </p>
         </div>
         {weather && (
@@ -100,20 +106,65 @@ export default function FarmWeatherMap({
         <div ref={mapEl} className="mt-3 h-64 overflow-hidden rounded-lg border border-gray-200 bg-gray-100 dark:border-gray-800" />
       ) : (
         <div className="mt-3 flex h-40 items-center justify-center rounded-lg border border-dashed border-gray-200 bg-gray-50 px-4 text-center text-sm text-gray-500 dark:border-gray-800 dark:bg-white/[0.03] dark:text-gray-400">
-          Run weather or save farm coordinates to place this farmer on the map.
+          {copy.mapEmpty}
         </div>
       )}
 
-      {summary && (
+      {showSummary && summary && (
         <div className="mt-3 grid grid-cols-3 gap-2">
-          <MiniMetric label="Rain 7d" value={`${summary.rain7dMm} mm`} />
-          <MiniMetric label="Temp" value={`${summary.minTempC}-${summary.maxTempC}C`} />
-          <MiniMetric label="Humidity" value={summary.humidityPct ? `${summary.humidityPct}%` : "n/a"} />
+          <MiniMetric label={copy.rain7d} value={`${summary.rain7dMm} mm`} />
+          <MiniMetric label={copy.temp} value={`${summary.minTempC}–${summary.maxTempC}°C`} />
+          <MiniMetric label={copy.humidity} value={summary.humidityPct ? `${summary.humidityPct}%` : "—"} />
         </div>
       )}
     </section>
   );
 }
+
+const mapCopy = {
+  en: {
+    farmMap: "Farm map",
+    farmLocation: "Farm location",
+    crop: "Crop",
+    rain7d: "Rain 7d",
+    temp: "Temperature",
+    humidity: "Humidity",
+    risk: "Risk",
+    source: "Source",
+    profileCoordinates: "profile coordinates",
+    weatherCoordinates: "weather coordinates",
+    noCoordinates: "Coordinates are not available yet.",
+    mapEmpty: "Run weather or save farm coordinates to place the farm on the map.",
+  },
+  bn: {
+    farmMap: "খামারের মানচিত্র",
+    farmLocation: "খামারের অবস্থান",
+    crop: "ফসল",
+    rain7d: "৭ দিনের বৃষ্টি",
+    temp: "তাপমাত্রা",
+    humidity: "আর্দ্রতা",
+    risk: "ঝুঁকি",
+    source: "উৎস",
+    profileCoordinates: "প্রোফাইলের স্থানাঙ্ক",
+    weatherCoordinates: "আবহাওয়ার স্থানাঙ্ক",
+    noCoordinates: "স্থানাঙ্ক এখনো পাওয়া যায়নি।",
+    mapEmpty: "মানচিত্রে খামার দেখাতে আবহাওয়া চালান বা স্থানাঙ্ক সংরক্ষণ করুন।",
+  },
+  banglish: {
+    farmMap: "Khamar map",
+    farmLocation: "Khamar location",
+    crop: "Foshol",
+    rain7d: "7 diner brishti",
+    temp: "Temperature",
+    humidity: "Humidity",
+    risk: "Risk",
+    source: "Source",
+    profileCoordinates: "profile coordinates",
+    weatherCoordinates: "weather coordinates",
+    noCoordinates: "Coordinates ekhono paoa jayni.",
+    mapEmpty: "Map-e khamar dekhate weather run korun ba coordinates save korun.",
+  },
+} as const;
 
 function MiniMetric({ label, value }: { label: string; value: string }) {
   return (

@@ -114,3 +114,29 @@ export const focusedStageMeta: Record<ViewStage, FocusedStageMeta> = {
     runLabel: "Open trace",
   },
 };
+
+const localizedStageMeta: Partial<Record<Exclude<Language, "en">, Partial<Record<ViewStage, Partial<FocusedStageMeta>>>>> = {
+  bn: {
+    full: { title: "AgriSense প্রতিবেদন", subtitle: "খামার, আবহাওয়া, ফসল, মৌসুম পরিকল্পনা ও আর্থিক হিসাব।", runLabel: "সম্পূর্ণ পরিকল্পনা চালান" },
+    intake: { title: "খামারের তথ্য", subtitle: "সুপারিশের জন্য প্রয়োজনীয় অনুপস্থিত তথ্য সংগ্রহ করুন।", runLabel: "তথ্য পূরণ করুন" },
+    context: { title: "প্রসঙ্গ ও স্মৃতি", subtitle: "সংরক্ষিত খামার তথ্য, আগের ফলাফল ও জ্ঞানভান্ডার দেখুন।", runLabel: "প্রসঙ্গ সংগ্রহ করুন" },
+    weather: { title: "আবহাওয়া ও খামারের সারাংশ", subtitle: "লাইভ আবহাওয়া, মানচিত্র এবং জেলা-অগ্রাধিকার RAG প্রমাণ।", runLabel: "আবহাওয়া হালনাগাদ করুন" },
+    evidence: { title: "RAG প্রমাণ", subtitle: "সুপারিশে ব্যবহৃত জেলা ও কেন্দ্রীয় জ্ঞানভান্ডারের উৎস।", runLabel: "প্রমাণ সংগ্রহ করুন" },
+    crop_ranking: { title: "ফসলের সুপারিশ", subtitle: "উপযোগিতা, ঝুঁকি, নিট লাভ ও আরওআই অনুযায়ী ফসল তুলনা।", runLabel: "ফসল র‍্যাংক করুন" },
+    season_plan: { title: "মৌসুম বাস্তবায়ন পরিকল্পনা", subtitle: "মাস ও কাজের ধরন অনুযায়ী ফিল্টারযোগ্য কৃষি ক্যালেন্ডার।", runLabel: "পরিকল্পনা তৈরি করুন" },
+    scheduler: { title: "সার ও সেচ", subtitle: "সারের মাত্রা, সেচের সময় ও আবহাওয়া সতর্কতা।", runLabel: "সময়সূচি দেখুন" },
+    financials: { title: "আর্থিক প্রক্ষেপণ", subtitle: "আয়, খরচ, লাভ, আরওআই ও ব্রেক-ইভেন হিসাব।", runLabel: "আর্থিক হিসাব করুন" },
+    scenario: { title: "পরিস্থিতি বিশ্লেষণ", subtitle: "বৃষ্টি, বাজেট, দাম বা খরচ বদলালে ফলাফল দেখুন।", runLabel: "পরিস্থিতি চালান" },
+    trace: { title: "এজেন্ট ট্রেস", subtitle: "টুল কল, ইনপুট, আউটপুট ও সময় দেখুন।", runLabel: "ট্রেস দেখুন" },
+  },
+  banglish: {
+    weather: { title: "Weather & khamar summary", subtitle: "Live weather, map ar district-first RAG evidence.", runLabel: "Weather refresh korun" },
+    crop_ranking: { title: "Foshol recommendation", subtitle: "Suitability, risk, net profit ar ROI diye crop compare korun.", runLabel: "Crop rank korun" },
+    season_plan: { title: "Moushum execution plan", subtitle: "Mash ar kajer dhoron diye filter kora farming calendar.", runLabel: "Plan banan" },
+    financials: { title: "Arthik projection", subtitle: "Revenue, cost, profit, ROI ar break-even hisab.", runLabel: "Hisab korun" },
+  },
+};
+
+export function getFocusedStageMeta(stage: ViewStage, language: Language): FocusedStageMeta {
+  return { ...focusedStageMeta[stage], ...(language === "en" ? undefined : localizedStageMeta[language]?.[stage]) };
+}
