@@ -255,6 +255,7 @@ export class PrismaOnboardingStore implements OnboardingStore {
       create: { userId: input.userId, ...data },
       update: data,
     });
+    await this.syncAgriSenseProfile(input);
     return this.mapOnboarding(r);
   }
   async getOnboardingByUser(userId: string): Promise<FarmerOnboardingRecord | undefined> {
@@ -321,6 +322,108 @@ export class PrismaOnboardingStore implements OnboardingStore {
       status: r.status as AssistStatus, claimedByTenantSlug: (r.claimedByTenantSlug as string) ?? undefined,
       claimedByUserId: (r.claimedByUserId as string) ?? undefined, createdAt: (r.createdAt as Date).toISOString(),
     };
+  }
+
+  private async syncAgriSenseProfile(input: OnboardingInput): Promise<void> {
+    const farmerRows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT "id"
+      FROM "farmer_profiles"
+      WHERE "user_id" = ${input.userId}::uuid
+      ORDER BY "updated_at" DESC
+      LIMIT 1
+    `;
+    const farmerId = farmerRows[0]?.id ?? randomUUID();
+
+    if (farmerRows[0]) {
+      await this.prisma.$executeRaw`
+        UPDATE "farmer_profiles"
+        SET
+          "preferred_name" = COALESCE(${input.fullName ?? null}, "preferred_name"),
+          "bdapps_mobile" = COALESCE(${input.phone ?? null}, "bdapps_mobile"),
+          "updated_at" = CURRENT_TIMESTAMP
+        WHERE "id" = ${farmerId}::uuid
+      `;
+    } else {
+      await this.prisma.$executeRaw`
+        INSERT INTO "farmer_profiles" (
+          "id", "user_id", "preferred_name", "bdapps_mobile", "preferred_language", "created_at", "updated_at"
+        )
+        VALUES (
+          ${farmerId}::uuid,
+          ${input.userId}::uuid,
+          ${input.fullName ?? null},
+          ${input.phone ?? null},
+          'bn',
+          CURRENT_TIMESTAMP,
+          CURRENT_TIMESTAMP
+        )
+      `;
+    }
+
+    const farmRows = await this.prisma.$queryRaw<{ id: string }[]>`
+      SELECT "id"
+      FROM "farm_profiles"
+      WHERE "farmer_id" = ${farmerId}::uuid
+      ORDER BY "updated_at" DESC
+      LIMIT 1
+    `;
+    const farmId = farmRows[0]?.id ?? randomUUID();
+    const sizeAcres = input.farmSizeDecimals == null
+      ? null
+      : Math.round((Number(input.farmSizeDecimals) / 100) * 100) / 100;
+    const areaHa = sizeAcres == null ? null : Math.round(sizeAcres * 0.404686 * 10000) / 10000;
+    const locationText = [input.upazila, input.district].filter(Boolean).join(", ") || input.district;
+    const metadata = JSON.stringify({
+      source: "farmer_onboarding",
+      onboardingUserId: input.userId,
+      farmSizeDecimals: input.farmSizeDecimals ?? null,
+      syncedAt: new Date().toISOString(),
+    });
+
+    if (farmRows[0]) {
+      await this.prisma.$executeRaw`
+        UPDATE "farm_profiles"
+        SET
+          "location_text" = ${locationText},
+          "size_acres" = ${sizeAcres},
+          "area_ha" = ${areaHa},
+          "soil_type" = ${input.soilTexture ?? null},
+          "soil_texture" = ${input.soilTexture ?? null},
+          "water_availability" = ${input.waterAvailability ?? null},
+          "budget_bdt" = ${input.budgetBdt ?? null},
+          "target_season" = ${input.targetSeason ?? null},
+          "district" = ${input.district},
+          "upazila" = ${input.upazila ?? null},
+          "metadata" = ${metadata}::jsonb,
+          "updated_at" = CURRENT_TIMESTAMP
+        WHERE "id" = ${farmId}::uuid
+      `;
+    } else {
+      await this.prisma.$executeRaw`
+        INSERT INTO "farm_profiles" (
+          "id", "farmer_id", "location_text", "size_acres", "area_ha",
+          "soil_type", "soil_texture", "water_availability", "budget_bdt",
+          "target_season", "district", "upazila", "metadata", "created_at", "updated_at"
+        )
+        VALUES (
+          ${farmId}::uuid,
+          ${farmerId}::uuid,
+          ${locationText},
+          ${sizeAcres},
+          ${areaHa},
+          ${input.soilTexture ?? null},
+          ${input.soilTexture ?? null},
+          ${input.waterAvailability ?? null},
+          ${input.budgetBdt ?? null},
+          ${input.targetSeason ?? null},
+          ${input.district},
+          ${input.upazila ?? null},
+          ${metadata}::jsonb,
+          CURRENT_TIMESTAMP,
+          CURRENT_TIMESTAMP
+        )
+      `;
+    }
   }
 }
 

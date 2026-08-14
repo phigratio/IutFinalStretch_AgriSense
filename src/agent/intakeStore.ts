@@ -110,6 +110,11 @@ export class PostgresIntakeStore implements IntakeStore {
       if (profile) return profile;
     }
 
+    if (input.userId) {
+      const profile = await this.findByUserId(input.userId);
+      if (profile) return profile;
+    }
+
     const farmerId = input.farmerId ?? randomUUID();
     const farmId = input.farmId ?? randomUUID();
     const sessionId = input.sessionId ?? randomUUID();
@@ -264,6 +269,19 @@ export class PostgresIntakeStore implements IntakeStore {
     `;
 
     return this.findBySessionId(sessionId);
+  }
+
+  private async findByUserId(userId: string): Promise<IntakeProfile | undefined> {
+    const rows = await this.prisma.$queryRaw<{ farm_id: string }[]>`
+      SELECT f."id" AS "farm_id"
+      FROM "farm_profiles" f
+      JOIN "farmer_profiles" fp ON fp."id" = f."farmer_id"
+      WHERE fp."user_id" = ${uuidOrNull(userId)}::uuid
+      ORDER BY f."updated_at" DESC
+      LIMIT 1
+    `;
+    const farmId = rows[0]?.farm_id;
+    return farmId ? this.findByFarmId(farmId) : undefined;
   }
 }
 

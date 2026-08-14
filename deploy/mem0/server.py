@@ -97,6 +97,8 @@ def add_memories(request: AddRequest) -> Any:
     return mem().add(
         request.messages,
         user_id=request.user_id,
+        agent_id=request.agent_id,
+        run_id=request.run_id,
         metadata=metadata,
         infer=request.infer,
     )
