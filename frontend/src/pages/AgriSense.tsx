@@ -71,6 +71,7 @@ export default function AgriSense() {
   const [sessionId, setSessionId] = useState<string | undefined>();
   const [farmerId, setFarmerId] = useState<string | undefined>();
   const [farmId, setFarmId] = useState<string | undefined>();
+  const [dataUserId, setDataUserId] = useState<string | undefined>();
   const [result, setResult] = useState<AgriSenseMessageResult | null>(null);
   const [trace, setTrace] = useState<TraceEvent[]>([]);
   const [useMemory, setUseMemory] = useState(true);
@@ -95,15 +96,16 @@ export default function AgriSense() {
   const recordingTimeoutRef = useRef<number | undefined>(undefined);
 
   const activeStage = normalizeStage(searchParams.get("stage"));
+  const identityMatchesState = dataUserId === user?.id;
   const workspaceResult = useMemo(
-    () => resultFromWorkspace(workspace, selectedWorkspaceFarmId, activeStage),
-    [workspace, selectedWorkspaceFarmId, activeStage],
+    () => identityMatchesState ? resultFromWorkspace(workspace, selectedWorkspaceFarmId, activeStage) : null,
+    [identityMatchesState, workspace, selectedWorkspaceFarmId, activeStage],
   );
-  const renderedResult = result ?? workspaceResult;
+  const renderedResult = identityMatchesState ? result ?? workspaceResult : null;
   const activePlan = renderedResult?.seasonPlan;
   // Fall back to the farm the user already filled during onboarding so the
   // profile panel is pre-populated instead of showing everything as "Missing".
-  const fallbackProfile = mostCompleteProfile(workspaceResult?.farmProfile, onboardingProfile);
+  const fallbackProfile = mostCompleteProfile(workspaceResult?.farmProfile, identityMatchesState ? onboardingProfile : null);
   const profile = mostCompleteProfile(result?.farmProfile, fallbackProfile) ?? undefined;
   const displayMissingFields =
     profile === result?.farmProfile && result?.missingFields
@@ -114,6 +116,8 @@ export default function AgriSense() {
 
   useEffect(() => {
     let cancelled = false;
+    setOnboardingProfile(null);
+    if (!user?.id) return;
     getOnboardingMe()
       .then((me) => {
         if (cancelled || me.role !== "user" || !me.onboarding) return;
@@ -123,43 +127,57 @@ export default function AgriSense() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [user?.id]);
 
   // Restore the last completed plan so context (weather, crops, plan, finance)
   // survives a page reload and downstream modules like scenario keep working.
   useEffect(() => {
-    const raw = localStorage.getItem("agrisense.latestPlan");
-    if (!raw) return;
+    setSessionId(undefined);
+    setFarmerId(undefined);
+    setFarmId(undefined);
+    setResult(null);
+    setTrace([]);
+    setWorkspace(null);
+    setSelectedWorkspaceFarmId(undefined);
+    setScenarioResult(null);
+    setRememberedOutcomes([]);
+    setMemorySessions([]);
+    setContextBundle(null);
+    setIgnoredOutcomeIds([]);
+    setMessages([{ role: "agent", text: initialAgentText[uiLanguage] }]);
+    setDataUserId(user?.id);
+
+    if (!user?.id) return;
+
+    const planRaw = localStorage.getItem(userStorageKey("agrisense.latestPlan", user.id));
     try {
-      const stored = JSON.parse(raw) as AgriSenseMessageResult;
+      const stored = planRaw ? JSON.parse(planRaw) as AgriSenseMessageResult : null;
       if (stored?.seasonPlan) setResult(stored);
     } catch {
-      localStorage.removeItem("agrisense.latestPlan");
+      localStorage.removeItem(userStorageKey("agrisense.latestPlan", user.id));
     }
-  }, []);
 
-  useEffect(() => {
-    const raw = localStorage.getItem("agrisense.sessionContext");
-    if (!raw) return;
+    const sessionRaw = localStorage.getItem(userStorageKey("agrisense.sessionContext", user.id));
     try {
-      const stored = JSON.parse(raw) as { sessionId?: string; farmerId?: string; farmId?: string; language?: Language };
+      const stored = sessionRaw ? JSON.parse(sessionRaw) as { sessionId?: string; farmerId?: string; farmId?: string; language?: Language } : null;
+      if (!stored) return;
       setSessionId(stored.sessionId);
       setFarmerId(stored.farmerId);
       setFarmId(stored.farmId);
       if (stored.language === "banglish") setLanguageOverride("banglish");
     } catch {
-      localStorage.removeItem("agrisense.sessionContext");
+      localStorage.removeItem(userStorageKey("agrisense.sessionContext", user.id));
     }
-  }, []);
+  }, [user?.id]);
 
   useEffect(() => {
     setLanguageOverride(null);
   }, [uiLanguage]);
 
   useEffect(() => {
-    if (!sessionId && !farmerId && !farmId) return;
-    localStorage.setItem("agrisense.sessionContext", JSON.stringify({ sessionId, farmerId, farmId, language }));
-  }, [sessionId, farmerId, farmId, language]);
+    if (!user?.id || dataUserId !== user.id || (!sessionId && !farmerId && !farmId)) return;
+    localStorage.setItem(userStorageKey("agrisense.sessionContext", user.id), JSON.stringify({ sessionId, farmerId, farmId, language }));
+  }, [user?.id, dataUserId, sessionId, farmerId, farmId, language]);
 
   useEffect(() => {
     document.documentElement.lang = language === "bn" ? "bn" : "en";
@@ -167,6 +185,7 @@ export default function AgriSense() {
   }, [language]);
 
   useEffect(() => {
+    if (!identityMatchesState) return;
     let cancelled = false;
     getAgriSenseWorkspace({ userId: user?.id, farmerId, farmId, sessionId, limit: 8 })
       .then((nextWorkspace) => {
@@ -188,9 +207,10 @@ export default function AgriSense() {
     return () => {
       cancelled = true;
     };
-  }, [user?.id, farmerId, farmId, sessionId, activeStage, selectedWorkspaceFarmId]);
+  }, [identityMatchesState, user?.id, farmerId, farmId, sessionId, activeStage, selectedWorkspaceFarmId]);
 
   useEffect(() => {
+    if (!identityMatchesState) return;
     if (!useMemory) return;
     if (!user?.id && !farmerId && !farmId) return;
     let cancelled = false;
@@ -213,7 +233,7 @@ export default function AgriSense() {
     return () => {
       cancelled = true;
     };
-  }, [user?.id, farmerId, farmId, sessionId, language, useMemory, ignoredOutcomeIds]);
+  }, [identityMatchesState, user?.id, farmerId, farmId, sessionId, language, useMemory, ignoredOutcomeIds]);
 
   useEffect(() => {
     return () => {
@@ -266,7 +286,9 @@ export default function AgriSense() {
         setRememberedOutcomes(response.rememberedOutcomes.filter((outcome) => !ignoredOutcomeIds.includes(outcome.id)));
       }
       if (response.seasonPlan) {
-        localStorage.setItem("agrisense.latestPlan", JSON.stringify(response));
+        if (user?.id) {
+          localStorage.setItem(userStorageKey("agrisense.latestPlan", user.id), JSON.stringify(response));
+        }
       }
       getAgriSenseWorkspace({ userId: user?.id, farmerId: response.farmerId, farmId: response.farmId, sessionId: response.sessionId, limit: 8 })
         .then(setWorkspace)
@@ -754,4 +776,8 @@ export default function AgriSense() {
       )}
     </>
   );
+}
+
+function userStorageKey(base: string, userId: string): string {
+  return `${base}.${userId}`;
 }

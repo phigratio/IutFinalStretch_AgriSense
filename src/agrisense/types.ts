@@ -77,6 +77,60 @@ export interface RetrievedEvidence {
   metadata?: Record<string, unknown>;
 }
 
+export type GroundedPolicySourceLayer = "tenant" | "global" | "government-web" | "refusal";
+
+export interface GroundedPolicyRuleBase {
+  crop: string;
+  evidenceId: string;
+  citation: string;
+  rationale: string;
+}
+
+export interface GroundedRankingRule extends GroundedPolicyRuleBase {
+  adjustmentPoints: number;
+}
+
+export interface GroundedSeasonRule extends GroundedPolicyRuleBase {
+  sowingWindowStart?: string;
+  sowingWindowEnd?: string;
+  durationDays?: number;
+}
+
+export interface GroundedFertilizerRule extends GroundedPolicyRuleBase {
+  nutrient: "urea" | "tsp" | "mop" | "gypsum" | "zinc";
+  quantityMultiplier?: number;
+  applicationDayAfterSowing?: number;
+}
+
+export interface GroundedPestRule extends GroundedPolicyRuleBase {
+  issueName: string;
+  riskAdjustmentPoints?: number;
+  prevention?: string;
+  treatment?: string;
+}
+
+export interface GroundedPolicyRejection {
+  category: "ranking" | "season" | "fertilizer" | "pest";
+  evidenceId?: string;
+  reason: string;
+}
+
+/**
+ * A bounded, source-linked policy compiled from the evidence selected by the
+ * tenant -> global -> Bangladesh-government knowledge graph. Rule engines may
+ * consume only entries in these validated arrays.
+ */
+export interface GroundedPlanningPolicy {
+  sourceLayer: GroundedPolicySourceLayer;
+  status: "applied" | "no-applicable-evidence" | "extractor-unavailable" | "extraction-failed";
+  ranking: GroundedRankingRule[];
+  season: GroundedSeasonRule[];
+  fertilizer: GroundedFertilizerRule[];
+  pest: GroundedPestRule[];
+  acceptedEvidenceIds: string[];
+  rejected: GroundedPolicyRejection[];
+}
+
 export interface SeasonPlanTask {
   phase: "land-prep" | "sowing" | "fertilizer" | "irrigation" | "weed" | "pest-check" | "harvest";
   title: string;
@@ -128,6 +182,7 @@ export interface SeasonPlanResult {
   sourceTraceIds: string[];
   automationTrigger: string;
   retrievedEvidence: RetrievedEvidence[];
+  groundedPolicy?: GroundedPlanningPolicy;
 }
 
 export interface ScenarioDeltas {
@@ -305,6 +360,7 @@ export interface AgriSenseMessageResult {
   answerOnly?: boolean;
   weather?: WeatherForecast;
   retrievedEvidence?: RetrievedEvidence[];
+  groundedPolicy?: GroundedPlanningPolicy;
   cropRankings?: CropRecommendation[];
   seasonPlan?: SeasonPlanResult;
   rememberedOutcomes?: MemoryOutcome[];

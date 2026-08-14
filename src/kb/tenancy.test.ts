@@ -14,21 +14,35 @@ beforeEach(() => {
 describe("tenant resolution by district", () => {
   it("resolves a district to its tenant, else falls back to hub", async () => {
     const t = await store.createTenant({ slug: "dist-kushtia", name: "Kushtia District Office" });
-    await store.addJurisdiction(t.id, "Kushtia");
+    await store.addJurisdiction(t.slug, "Kushtia");
 
-    expect(await store.resolveTenantIdForDistrict("Kushtia")).toBe(t.id);
-    expect(await store.resolveTenantIdForDistrict("kushtia")).toBe(t.id); // case-insensitive
+    expect(await store.resolveTenantIdForDistrict("Kushtia")).toBe(t.slug);
+    expect(await store.resolveTenantIdForDistrict("kushtia")).toBe(t.slug); // case-insensitive
     expect(await store.resolveTenantIdForDistrict("Bogura")).toBe(HUB); // unclaimed -> hub
   });
 
   it("upazila-level jurisdiction wins over district-level", async () => {
     const a = await store.createTenant({ slug: "dist-a", name: "A" });
     const b = await store.createTenant({ slug: "dist-b", name: "B" });
-    await store.addJurisdiction(a.id, "Kushtia");
-    await store.addJurisdiction(b.id, "Kushtia", "Bheramara");
+    await store.addJurisdiction(a.slug, "Kushtia");
+    await store.addJurisdiction(b.slug, "Kushtia", "Bheramara");
 
-    expect(await store.resolveTenantIdForDistrict("Kushtia", "Bheramara")).toBe(b.id);
-    expect(await store.resolveTenantIdForDistrict("Kushtia", "Kumarkhali")).toBe(a.id);
+    expect(await store.resolveTenantIdForDistrict("Kushtia", "Bheramara")).toBe(b.slug);
+    expect(await store.resolveTenantIdForDistrict("Kushtia", "Kumarkhali")).toBe(a.slug);
+  });
+
+  it("returns every tenant serving the same district", async () => {
+    await store.createTenant({ slug: "dhaka-a", name: "Dhaka A" });
+    await store.createTenant({ slug: "dhaka-b", name: "Dhaka B" });
+    await store.createTenant({ slug: "outside", name: "Outside" });
+    await store.addJurisdiction("dhaka-a", "Dhaka");
+    await store.addJurisdiction("dhaka-b", "dhaka");
+    await store.addJurisdiction("outside", "Chattogram");
+
+    await expect(store.listTenantsForDistrict("DHAKA")).resolves.toEqual([
+      expect.objectContaining({ slug: "dhaka-a" }),
+      expect.objectContaining({ slug: "dhaka-b" }),
+    ]);
   });
 });
 

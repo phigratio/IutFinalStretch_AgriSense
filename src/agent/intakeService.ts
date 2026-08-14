@@ -75,7 +75,7 @@ export class IntakeService {
 
     await this.trace(profile.sessionId!, trace, {
       kind: "tool",
-      toolName: "memory.search",
+      toolName: "profile.load",
       parameters: { sessionId: profile.sessionId, farmerId: profile.farmerId, farmId: profile.farmId },
       rawResponse: { profile },
       status: "success",
@@ -160,50 +160,52 @@ export class IntakeService {
       ? localizeCompleteReply(profile, profile.preferredLanguage ?? detectedLanguage)
       : localizeFollowUpReply(profile, missingFields, profile.preferredLanguage ?? detectedLanguage);
 
-    const memoryStarted = Date.now();
-    try {
-      const memoryResult = await this.memory.rememberIntakeTurn({
-        message: request.message,
-        reply,
-        profile,
-        profilePatch: patch,
-        missingFields,
-        intakeComplete,
-        language: profile.preferredLanguage ?? detectedLanguage,
-        userId: request.userId,
-        tenantId: request.tenantId,
-        channel: request.channel,
-      });
-      await this.trace(profile.sessionId!, trace, {
-        kind: "tool",
-        toolName: "mem0.memory.add",
-        parameters: {
+    if (request.useMemory !== false) {
+      const memoryStarted = Date.now();
+      try {
+        const memoryResult = await this.memory.rememberIntakeTurn({
+          message: request.message,
+          reply,
+          profile,
+          profilePatch: patch,
+          missingFields,
+          intakeComplete,
+          language: profile.preferredLanguage ?? detectedLanguage,
           userId: request.userId,
           tenantId: request.tenantId,
-          farmerId: profile.farmerId,
-          sessionId: profile.sessionId,
-          language: profile.preferredLanguage ?? detectedLanguage,
-        },
-        rawResponse: memoryResult,
-        status: "success",
-        latencyMs: Date.now() - memoryStarted,
-      });
-    } catch (error) {
-      await this.trace(profile.sessionId!, trace, {
-        kind: "error",
-        toolName: "mem0.memory.add",
-        parameters: {
-          userId: request.userId,
-          tenantId: request.tenantId,
-          farmerId: profile.farmerId,
-          sessionId: profile.sessionId,
-          language: profile.preferredLanguage ?? detectedLanguage,
-        },
-        rawResponse: { persisted: false },
-        status: "error",
-        errorMessage: (error as Error).message,
-        latencyMs: Date.now() - memoryStarted,
-      });
+          channel: request.channel,
+        });
+        await this.trace(profile.sessionId!, trace, {
+          kind: "tool",
+          toolName: "mem0.memory.add",
+          parameters: {
+            userId: request.userId,
+            tenantId: request.tenantId,
+            farmerId: profile.farmerId,
+            sessionId: profile.sessionId,
+            language: profile.preferredLanguage ?? detectedLanguage,
+          },
+          rawResponse: memoryResult,
+          status: "success",
+          latencyMs: Date.now() - memoryStarted,
+        });
+      } catch (error) {
+        await this.trace(profile.sessionId!, trace, {
+          kind: "error",
+          toolName: "mem0.memory.add",
+          parameters: {
+            userId: request.userId,
+            tenantId: request.tenantId,
+            farmerId: profile.farmerId,
+            sessionId: profile.sessionId,
+            language: profile.preferredLanguage ?? detectedLanguage,
+          },
+          rawResponse: { persisted: false },
+          status: "error",
+          errorMessage: (error as Error).message,
+          latencyMs: Date.now() - memoryStarted,
+        });
+      }
     }
 
     return {

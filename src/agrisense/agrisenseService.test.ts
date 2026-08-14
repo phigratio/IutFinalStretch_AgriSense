@@ -5,7 +5,6 @@ import { type IntakeExtractor } from "../agent/extractIntakeProfile.js";
 import { type IntakeProfile, type IntakeProfilePatch } from "../agent/intakeSchema.js";
 import { AgriSenseService, type WeatherProvider } from "./agrisenseService.js";
 import { InMemoryAgriSenseStore } from "./agrisenseStore.js";
-import { SeededKnowledgeRetriever } from "./knowledgeRetriever.js";
 import type { KnowledgeAnswerer } from "./knowledgeGraph.js";
 import { InMemoryMemoryOutcomeService, type MemoryOutcome } from "./memoryOutcomeService.js";
 import { mockWeatherForecast } from "./weatherTool.js";
@@ -24,14 +23,36 @@ class MockWeatherProvider implements WeatherProvider {
   }
 }
 
+const planningKnowledgeQa: KnowledgeAnswerer = {
+  answer: async () => ({
+    answered: true,
+    message: "Verified planning evidence",
+    evidence: [{
+      id: "kb:test-planning",
+      source: "rag",
+      title: "Test planning evidence",
+      content: "Aman rice fits the rainy season; maize and potato need suitable drainage.",
+      citation: "[KB:test]",
+    }],
+    hits: [],
+    sourceLayer: "global",
+    steps: [{
+      node: "global.retrieve",
+      status: "success",
+      latencyMs: 1,
+      input: {},
+      output: { hitCount: 1 },
+    }],
+  }),
+};
+
 function buildService(patches: IntakeProfilePatch[], outcomes: MemoryOutcome[] = [], knowledgeQa?: KnowledgeAnswerer) {
   return new AgriSenseService(
     new IntakeService(new InMemoryIntakeStore(), new QueueExtractor(patches)),
     new InMemoryAgriSenseStore(),
     new MockWeatherProvider(),
-    new SeededKnowledgeRetriever(),
     new InMemoryMemoryOutcomeService(outcomes),
-    knowledgeQa,
+    knowledgeQa ?? planningKnowledgeQa,
   );
 }
 
@@ -87,7 +108,10 @@ describe("AgriSenseService", () => {
       expect.arrayContaining([
         "agent.plan",
         "weather.fetch",
+        "langgraph.global.retrieve",
         "rag.retrieve",
+        "policy.extract",
+        "policy.validate",
         "crop.rank",
         "crop.select",
         "season.plan",
@@ -240,6 +264,8 @@ describe("AgriSenseService", () => {
     expect(result.seasonPlan).toBeUndefined();
     expect(result.missingFields).toEqual(["location", "farmSize", "soilType", "waterAvailability", "budget", "targetSeason"]);
     expect(result.trace.map((event) => event.toolName)).not.toContain("memory.apply");
+    expect(result.trace.map((event) => event.toolName)).not.toContain("mem0.memory.add");
+    expect(result.memoryTrace).toEqual([]);
   });
 
   it("routes a Bengali disease question through LangGraph despite full/replan UI flags", async () => {

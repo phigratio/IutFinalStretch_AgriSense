@@ -84,7 +84,8 @@ export function simulateScenario(input: ScenarioSimulationInput): ScenarioSimula
   }));
 
   const evidence = baseline.retrievedEvidence ?? baseline.seasonPlan.retrievedEvidence ?? [];
-  const scenarioRankings = rankCrops(scenarioProfile, scenarioWeather, evidence, 5)
+  const groundedPolicy = baseline.seasonPlan.groundedPolicy;
+  const scenarioRankings = rankCrops(scenarioProfile, scenarioWeather, evidence, 5, groundedPolicy)
     .map((crop) => patchCropEconomics(crop, deltas, baseline.farmProfile, scenarioProfile));
   const requestedCrop = input.selectedCrop ?? baseline.seasonPlan.crop;
   const selected = selectCrop(scenarioRankings, requestedCrop);
@@ -94,6 +95,7 @@ export function simulateScenario(input: ScenarioSimulationInput): ScenarioSimula
       selectedCropReason: selected.reason,
       sourceTraceIds: [],
       retrievedEvidence: evidence,
+      groundedPolicy,
     }),
     baseline,
     deltas,

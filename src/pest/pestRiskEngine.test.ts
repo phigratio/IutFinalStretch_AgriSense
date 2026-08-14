@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { assessPestDiseaseRisk } from "./pestRiskEngine.js";
 import type { WeatherForecast } from "../agrisense/types.js";
+import type { GroundedPlanningPolicy } from "../agrisense/types.js";
 
 function weather(input: {
   rain: number[];
@@ -65,5 +66,38 @@ describe("pest risk engine", () => {
     });
 
     expect(result.highestSeverity).not.toBe("high");
+  });
+
+  it("applies only a validated, cited pest policy on top of the weather rules", () => {
+    const policy: GroundedPlanningPolicy = {
+      sourceLayer: "tenant",
+      status: "applied",
+      ranking: [],
+      season: [],
+      fertilizer: [],
+      pest: [{
+        crop: "potato",
+        issueName: "Late blight",
+        riskAdjustmentPoints: 10,
+        prevention: "Remove infected foliage and seek the current local extension recommendation.",
+        evidenceId: "bogura-blight",
+        citation: "Bogura tenant advisory",
+        rationale: "District advisory",
+      }],
+      acceptedEvidenceIds: ["bogura-blight"],
+      rejected: [],
+    };
+    const result = assessPestDiseaseRisk({
+      cropId: "potato",
+      growthStage: "vegetative",
+      daysAfterSowing: 45,
+      areaAcres: 1,
+      weather: weather({ rain: [0, 0, 0, 0, 0, 0, 0], min: 14, max: 22, humidity: 70 }),
+    }, policy);
+
+    const lateBlight = result.risks.find((risk) => risk.issueName === "Late blight")!;
+    expect(lateBlight.matchedConditions).toContain("cited policy risk adjustment +10");
+    expect(lateBlight.prevention.text).toContain("Remove infected foliage");
+    expect(result.citations).toContain("Bogura tenant advisory");
   });
 });

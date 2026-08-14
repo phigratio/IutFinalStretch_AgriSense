@@ -151,9 +151,21 @@ export class PostgresMemoryOutcomeService implements MemoryOutcomeService {
         "created_at", "updated_at"
       FROM "agent_memory_outcomes"
       WHERE
-        (${input.userId ?? null}::uuid IS NOT NULL AND "user_id" = ${input.userId ?? null}::uuid)
-        OR (${farmerIds}::uuid[] <> ARRAY[]::uuid[] AND "farmer_id" = ANY(${farmerIds}::uuid[]))
-        OR (${farmIds}::uuid[] <> ARRAY[]::uuid[] AND "farm_id" = ANY(${farmIds}::uuid[]))
+        (
+          ${input.userId ?? null}::uuid IS NOT NULL
+          AND (
+            "user_id" = ${input.userId ?? null}::uuid
+            OR (${farmerIds}::uuid[] <> ARRAY[]::uuid[] AND "farmer_id" = ANY(${farmerIds}::uuid[]))
+            OR (${farmIds}::uuid[] <> ARRAY[]::uuid[] AND "farm_id" = ANY(${farmIds}::uuid[]))
+          )
+        )
+        OR (
+          ${input.userId ?? null}::uuid IS NULL
+          AND (
+            (${farmerIds}::uuid[] <> ARRAY[]::uuid[] AND "farmer_id" = ANY(${farmerIds}::uuid[]))
+            OR (${farmIds}::uuid[] <> ARRAY[]::uuid[] AND "farm_id" = ANY(${farmIds}::uuid[]))
+          )
+        )
       ORDER BY
         "score" DESC,
         "created_at" DESC
@@ -164,9 +176,21 @@ export class PostgresMemoryOutcomeService implements MemoryOutcomeService {
       SELECT "id", "status", "channel", "selected_crop", "summary", "created_at", "updated_at"
       FROM "agent_sessions"
       WHERE
-        (${input.userId ?? null}::uuid IS NOT NULL AND "user_id" = ${input.userId ?? null}::uuid)
-        OR (${farmerIds}::uuid[] <> ARRAY[]::uuid[] AND "farmer_id" = ANY(${farmerIds}::uuid[]))
-        OR (${farmIds}::uuid[] <> ARRAY[]::uuid[] AND "farm_id" = ANY(${farmIds}::uuid[]))
+        (
+          ${input.userId ?? null}::uuid IS NOT NULL
+          AND (
+            "user_id" = ${input.userId ?? null}::uuid
+            OR (${farmerIds}::uuid[] <> ARRAY[]::uuid[] AND "farmer_id" = ANY(${farmerIds}::uuid[]))
+            OR (${farmIds}::uuid[] <> ARRAY[]::uuid[] AND "farm_id" = ANY(${farmIds}::uuid[]))
+          )
+        )
+        OR (
+          ${input.userId ?? null}::uuid IS NULL
+          AND (
+            (${farmerIds}::uuid[] <> ARRAY[]::uuid[] AND "farmer_id" = ANY(${farmerIds}::uuid[]))
+            OR (${farmIds}::uuid[] <> ARRAY[]::uuid[] AND "farm_id" = ANY(${farmIds}::uuid[]))
+          )
+        )
       ORDER BY "updated_at" DESC
       LIMIT ${limit}
     `;
@@ -222,6 +246,16 @@ export class PostgresMemoryOutcomeService implements MemoryOutcomeService {
 
   private async resolveFarmerIds(input: MemoryLookupInput): Promise<string[]> {
     const ids = new Set<string>();
+    if (input.userId) {
+      const rows = await this.prisma.$queryRaw<{ id: string }[]>`
+        SELECT "id" FROM "farmer_profiles"
+        WHERE "user_id" = ${input.userId}::uuid
+        LIMIT 10
+      `;
+      rows.forEach((row) => ids.add(row.id));
+      return [...ids];
+    }
+
     if (input.farmerId) ids.add(input.farmerId);
     if (input.bdappsMobile) {
       const rows = await this.prisma.$queryRaw<{ id: string }[]>`
@@ -236,7 +270,7 @@ export class PostgresMemoryOutcomeService implements MemoryOutcomeService {
 
   private async resolveFarmIds(input: MemoryLookupInput, farmerIds: string[]): Promise<string[]> {
     const ids = new Set<string>();
-    if (input.farmId) ids.add(input.farmId);
+    if (!input.userId && input.farmId) ids.add(input.farmId);
     if (farmerIds.length > 0) {
       const rows = await this.prisma.$queryRaw<{ id: string }[]>`
         SELECT "id" FROM "farm_profiles"

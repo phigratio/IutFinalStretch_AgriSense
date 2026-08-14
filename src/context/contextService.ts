@@ -3,7 +3,9 @@ import { config } from "../config.js";
 import { PrismaClient } from "../generated/prisma/client.js";
 import { buildMultilingualQuery, type SupportedLanguage } from "../language/localization.js";
 import { mem0Client, type Mem0Client } from "../rag/mem0Client.js";
-import { searchKB, type KbHit } from "../kb/vectorKb.js";
+import type { KbHit } from "../kb/vectorKb.js";
+import { resolveKnowledgeTenants } from "../kb/resolveKnowledgeTenant.js";
+import { queryKnowledgeBase } from "../tools/kb.js";
 import { type IntakeProfile, type IntakeTraceEvent } from "../agent/intakeSchema.js";
 import { getDefaultMemoryOutcomeService, type MemoryLookupResult } from "../agrisense/memoryOutcomeService.js";
 
@@ -17,6 +19,10 @@ export interface ContextHydrationInput {
   bdappsMobile?: string;
   language?: SupportedLanguage;
   cropId?: string;
+  /** Disable private outcome/Mem0 retrieval for stateless or explicitly memory-free calls. */
+  includeMemory?: boolean;
+  /** Disable when the caller performs its own knowledge orchestration later in the same request. */
+  includeKnowledge?: boolean;
   refresh?: boolean;
   limit?: number;
 }
@@ -129,37 +135,53 @@ export class ContextHydrator {
       bdappsMobile: input.bdappsMobile ?? profile?.bdappsMobile,
     };
 
-    const outcomesStarted = Date.now();
     let memoryResult: MemoryLookupResult = { outcomes: [], sessions: [] };
-    try {
-      memoryResult = await getDefaultMemoryOutcomeService().list({
-        userId: input.userId,
-        farmerId: enrichedIdentity.farmerId,
-        farmId: enrichedIdentity.farmId,
-        bdappsMobile: enrichedIdentity.bdappsMobile,
-        limit,
-      });
-      trace.push(event("context.outcomes.search", {
-        userId: input.userId,
-        farmerId: enrichedIdentity.farmerId,
-        farmId: enrichedIdentity.farmId,
-      }, {
-        outcomes: memoryResult.outcomes.length,
-        sessions: memoryResult.sessions.length,
-      }, Date.now() - outcomesStarted));
-    } catch (error) {
-      warnings.push(`outcome memory unavailable: ${(error as Error).message}`);
-      trace.push(errorEvent("context.outcomes.search", {}, (error as Error).message, Date.now() - outcomesStarted));
+    if (input.includeMemory !== false) {
+      const outcomesStarted = Date.now();
+      try {
+        memoryResult = await getDefaultMemoryOutcomeService().list({
+          userId: input.userId,
+          farmerId: enrichedIdentity.farmerId,
+          farmId: enrichedIdentity.farmId,
+          bdappsMobile: enrichedIdentity.bdappsMobile,
+          limit,
+        });
+        trace.push(event("context.outcomes.search", {
+          userId: input.userId,
+          farmerId: enrichedIdentity.farmerId,
+          farmId: enrichedIdentity.farmId,
+        }, {
+          outcomes: memoryResult.outcomes.length,
+          sessions: memoryResult.sessions.length,
+        }, Date.now() - outcomesStarted));
+      } catch (error) {
+        warnings.push(`outcome memory unavailable: ${(error as Error).message}`);
+        trace.push(errorEvent("context.outcomes.search", {}, (error as Error).message, Date.now() - outcomesStarted));
+      }
     }
 
     const query = buildContextQuery(input, profile, memoryResult);
-    const canReusePrivateMemory = enrichedIdentity.memoryUserId !== "anonymous" || Boolean(profile);
+    const canReusePrivateMemory = input.includeMemory !== false &&
+      (enrichedIdentity.memoryUserId !== "anonymous" || Boolean(profile));
     const mem0 = canReusePrivateMemory
       ? await this.searchMem0(enrichedIdentity.memoryUserId, query, input.language, limit, trace, warnings)
       : [];
-    const tenantId = input.tenantId ?? districtTenant(profile);
-    const kbHits = tenantId || input.cropId || profile
-      ? await this.searchKnowledge(query, tenantId, input.cropId ?? cropFromProfile(profile), limit, trace, warnings)
+    const tenantIds = await resolveKnowledgeTenants({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      locationText: profile?.locationText,
+    });
+    const knowledgeQuery = buildKnowledgeQuery(input, profile);
+    const kbHits = input.includeKnowledge !== false && (tenantIds.length || input.cropId || profile)
+      ? await this.searchKnowledge(
+        knowledgeQuery,
+        tenantIds,
+        input.cropId ?? cropFromProfile(profile),
+        limit,
+        trace,
+        warnings,
+        { language: input.language, sessionId: input.sessionId, userId: input.userId },
+      )
       : [];
     const priorAnalyses = memoryResult.outcomes.map((outcome) => ({
       id: outcome.id,
@@ -241,11 +263,22 @@ export class ContextHydrator {
           LIMIT 1
         ) s ON TRUE
         WHERE
-          (${uuidOrNull(input.farmId)}::uuid IS NOT NULL AND f."id" = ${uuidOrNull(input.farmId)}::uuid)
-          OR (${uuidOrNull(input.farmerId)}::uuid IS NOT NULL AND fp."id" = ${uuidOrNull(input.farmerId)}::uuid)
-          OR (${uuidOrNull(input.sessionId)}::uuid IS NOT NULL AND s."id" = ${uuidOrNull(input.sessionId)}::uuid)
-          OR (${uuidOrNull(input.userId)}::uuid IS NOT NULL AND (fp."user_id" = ${uuidOrNull(input.userId)}::uuid OR s."user_id" = ${uuidOrNull(input.userId)}::uuid))
-          OR (${input.bdappsMobile ?? null}::text IS NOT NULL AND fp."bdapps_mobile" = ${input.bdappsMobile ?? null})
+          (
+            ${uuidOrNull(input.userId)}::uuid IS NOT NULL
+            AND (fp."user_id" = ${uuidOrNull(input.userId)}::uuid OR s."user_id" = ${uuidOrNull(input.userId)}::uuid)
+            AND (${uuidOrNull(input.farmId)}::uuid IS NULL OR f."id" = ${uuidOrNull(input.farmId)}::uuid)
+            AND (${uuidOrNull(input.farmerId)}::uuid IS NULL OR fp."id" = ${uuidOrNull(input.farmerId)}::uuid)
+            AND (${uuidOrNull(input.sessionId)}::uuid IS NULL OR s."id" = ${uuidOrNull(input.sessionId)}::uuid)
+          )
+          OR (
+            ${uuidOrNull(input.userId)}::uuid IS NULL
+            AND (
+              (${uuidOrNull(input.farmId)}::uuid IS NOT NULL AND f."id" = ${uuidOrNull(input.farmId)}::uuid)
+              OR (${uuidOrNull(input.farmerId)}::uuid IS NOT NULL AND fp."id" = ${uuidOrNull(input.farmerId)}::uuid)
+              OR (${uuidOrNull(input.sessionId)}::uuid IS NOT NULL AND s."id" = ${uuidOrNull(input.sessionId)}::uuid)
+              OR (${input.bdappsMobile ?? null}::text IS NOT NULL AND fp."bdapps_mobile" = ${input.bdappsMobile ?? null})
+            )
+          )
         ORDER BY s."updated_at" DESC NULLS LAST, f."updated_at" DESC
         LIMIT 1
       `;
@@ -297,23 +330,35 @@ export class ContextHydrator {
 
   private async searchKnowledge(
     query: string,
-    tenantId: string | undefined,
+    tenantIds: string[],
     cropId: string | undefined,
     limit: number,
     trace: IntakeTraceEvent[],
     warnings: string[],
+    observability: { language?: SupportedLanguage; sessionId?: string; userId?: string },
   ): Promise<KbHit[]> {
     const started = Date.now();
     try {
-      const hits = await searchKB(query, { tenantId, cropId, limit });
-      trace.push(event("context.kb.retrieve", { tenantId, cropId, query }, {
+      const result = await queryKnowledgeBase(query, {
+        tenantIds,
+        cropId,
+        limit,
+        purpose: "evidence",
+        language: observability.language,
+        sessionId: observability.sessionId,
+        userId: observability.userId,
+      });
+      const hits = result.hits;
+      trace.push(event("context.kb.retrieve", { tenantIds, cropId, query }, {
         count: hits.length,
         hits,
+        sourceLayer: result.sourceLayer,
+        steps: result.steps,
       }, Date.now() - started));
       return hits;
     } catch (error) {
       warnings.push(`knowledge context unavailable: ${(error as Error).message}`);
-      trace.push(errorEvent("context.kb.retrieve", { tenantId, cropId }, (error as Error).message, Date.now() - started));
+      trace.push(errorEvent("context.kb.retrieve", { tenantIds, cropId }, (error as Error).message, Date.now() - started));
       return [];
     }
   }
@@ -336,6 +381,8 @@ function resolveIdentity(input: ContextHydrationInput): ContextBundle["identity"
       input.farmId ? `farm:${input.farmId}` : undefined,
       input.bdappsMobile ? `mobile:${input.bdappsMobile}` : undefined,
       input.sessionId ? `session:${input.sessionId}` : undefined,
+      `include-memory:${input.includeMemory !== false}`,
+      `include-knowledge:${input.includeKnowledge !== false}`,
     ].filter(Boolean).join("|") || `memory:${memoryUserId}`,
     memoryUserId,
     userId: input.userId,
@@ -361,6 +408,22 @@ function buildContextQuery(
     profile?.currentCrop,
     input.cropId,
     ...memory.outcomes.slice(0, 3).map((outcome) => `${outcome.title} ${outcome.summary}`),
+  ].filter(Boolean).join(" "));
+}
+
+/** Knowledge grounding must never be steered by remembered outcomes. */
+function buildKnowledgeQuery(
+  input: ContextHydrationInput,
+  profile: IntakeProfile | undefined,
+): string {
+  return buildMultilingualQuery([
+    input.message,
+    profile?.locationText,
+    profile?.soilType,
+    profile?.waterAvailability,
+    profile?.targetSeason,
+    profile?.currentCrop,
+    input.cropId,
   ].filter(Boolean).join(" "));
 }
 
@@ -403,11 +466,6 @@ function mapProfile(row: ProfileRow): IntakeProfile {
     targetSeason: row.target_season ?? undefined,
     currentCrop: row.current_crop ?? undefined,
   };
-}
-
-function districtTenant(profile: IntakeProfile | undefined): string | undefined {
-  const location = profile?.locationText?.split(",")[0]?.trim().toLowerCase().replace(/\s+/g, "-");
-  return location || undefined;
 }
 
 function cropFromProfile(profile: IntakeProfile | undefined): string | undefined {

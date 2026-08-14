@@ -11,12 +11,10 @@
  * top verified snippet (still grounded). Consumed by agrisenseService.handleMessage.
  */
 import { config } from "../config.js";
-import { searchKB, type KbHit } from "../kb/vectorKb.js";
+import type { KbHit } from "../kb/vectorKb.js";
 import type { SupportedLanguage } from "../language/localization.js";
 import type { RetrievedEvidence } from "./types.js";
 
-/** mem0 similarity floor (searchKB adds a tenant boost on top). */
-const MIN_SCORE = 0.3;
 const REFUSAL_TOKEN = "<<NO_ANSWER>>";
 
 const REFUSAL: Record<"bn" | "en", string> = {
@@ -44,36 +42,6 @@ export function isKbQuestion(message: string): boolean {
   if (!m) return false;
   if (PLANNING_INTENT.test(m) || SCENARIO_INTENT.test(m) || ACTION_INTENT.test(m)) return false;
   return QUESTION_CUE.test(m);
-}
-
-export interface KbAnswer {
-  /** true = grounded answer produced; false = refusal (not in KB). */
-  answered: boolean;
-  message: string;
-  evidence: RetrievedEvidence[];
-  hits: KbHit[];
-}
-
-export async function answerFromKb(input: {
-  question: string;
-  tenantId?: string;
-  language?: SupportedLanguage;
-}): Promise<KbAnswer> {
-  const hits = (await searchKB(input.question, { tenantId: input.tenantId, limit: 5 }))
-    .filter((h) => h.score >= MIN_SCORE);
-  const evidence = hits.map(hitToEvidence);
-
-  if (hits.length === 0) {
-    return { answered: false, message: refusalMessage(input.language), evidence, hits };
-  }
-
-  const answer = await generateGroundedAnswer(input.question, hits, input.language);
-  if (!answer) {
-    return { answered: false, message: refusalMessage(input.language), evidence, hits };
-  }
-
-  const citations = [...new Set(hits.map((h) => h.citation).filter(Boolean))].join("  ");
-  return { answered: true, message: citations ? `${answer}\n\n📚 ${citations}` : answer, evidence, hits };
 }
 
 export function hitToEvidence(h: KbHit, i: number): RetrievedEvidence {

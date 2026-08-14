@@ -61,21 +61,29 @@ export class PrismaTenantStore implements TenantStore {
   }
 
   async resolveTenantIdForDistrict(district: string, upazila?: string): Promise<string> {
-    if (upazila) {
-      const u = await this.prisma.tenantJurisdiction.findFirst({
-        where: {
-          district: { equals: district, mode: "insensitive" },
-          upazila: { equals: upazila, mode: "insensitive" },
-        },
-        include: { tenant: { select: { slug: true } } },
-      });
-      if (u) return u.tenant.slug;
-    }
-    const d = await this.prisma.tenantJurisdiction.findFirst({
-      where: { district: { equals: district, mode: "insensitive" }, upazila: null },
-      include: { tenant: { select: { slug: true } } },
+    return (await this.listTenantsForDistrict(district, upazila))[0]?.slug ?? HUB;
+  }
+
+  async listTenantsForDistrict(district: string, upazila?: string): Promise<TenantRecord[]> {
+    const rows = await this.prisma.tenantJurisdiction.findMany({
+      where: {
+        district: { equals: district, mode: "insensitive" },
+        OR: upazila
+          ? [{ upazila: null }, { upazila: { equals: upazila, mode: "insensitive" } }]
+          : [{ upazila: null }],
+      },
+      include: { tenant: true },
     });
-    return d ? d.tenant.slug : HUB;
+    const unique = new Map<string, TenantRecord>();
+    rows
+      .sort((left, right) => Number(Boolean(right.upazila)) - Number(Boolean(left.upazila)) || left.tenant.slug.localeCompare(right.tenant.slug))
+      .forEach(({ tenant }) => unique.set(tenant.slug, {
+        id: tenant.id,
+        slug: tenant.slug,
+        name: tenant.name,
+        kind: tenant.kind,
+      }));
+    return [...unique.values()];
   }
 
   async addMember(tenantSlug: string, userId: string, role: TenantRole): Promise<void> {
@@ -92,13 +100,16 @@ export class PrismaTenantStore implements TenantStore {
   }
 
   async getTenantForUser(userId: string): Promise<TenantContextRecord | undefined> {
-    const membership = await this.prisma.tenantMember.findFirst({
+    return (await this.getTenantsForUser(userId))[0];
+  }
+
+  async getTenantsForUser(userId: string): Promise<TenantContextRecord[]> {
+    const memberships = await this.prisma.tenantMember.findMany({
       where: { userId },
       include: { tenant: { include: { jurisdictions: true } } },
-      orderBy: { id: "asc" },
+      orderBy: { tenant: { slug: "asc" } },
     });
-    if (!membership) return undefined;
-    return {
+    return memberships.map((membership) => ({
       id: membership.tenant.id,
       slug: membership.tenant.slug,
       name: membership.tenant.name,
@@ -108,7 +119,7 @@ export class PrismaTenantStore implements TenantStore {
         district,
         upazila: upazila ?? undefined,
       })),
-    };
+    }));
   }
 }
 

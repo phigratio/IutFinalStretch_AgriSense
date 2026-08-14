@@ -7,14 +7,16 @@ import { IntakeService } from "../agent/intakeService.js";
 import { getDefaultIntakeStore } from "../agent/intakeStore.js";
 import { type IntakeRequest, type IntakeTraceEvent, type IntakeTurnResult } from "../agent/intakeSchema.js";
 import { contextHydrator, type ContextBundle } from "../context/contextService.js";
-import { getKbRuntime } from "../kb/runtime.js";
-import { HUB } from "../kb/tenancy.js";
+import { resolveKnowledgeTenants } from "../kb/resolveKnowledgeTenant.js";
 import { buildMultilingualQuery, detectInputLanguage, localizePlanSummary, localizeSeasonPlan, normalizeLanguage } from "../language/localization.js";
-import { defaultKnowledgeRetriever, type KnowledgeRetriever } from "./knowledgeRetriever.js";
 import { getDefaultMemoryOutcomeService, type MemoryOutcome, type MemoryOutcomeService } from "./memoryOutcomeService.js";
 import { buildSeasonPlan, rankCrops, selectCrop } from "./planningEngine.js";
 import { isKbQuestion } from "./kbQa.js";
 import { knowledgeAnswerer, type KnowledgeAnswerer } from "./knowledgeGraph.js";
+import {
+  getDefaultGroundedPolicyExtractor,
+  type GroundedPolicyExtractor,
+} from "./groundedPolicy.js";
 import { simulateScenario, type ScenarioBaseline } from "./scenarioEngine.js";
 import { getDefaultAgriSenseStore, type AgriSenseStore } from "./agrisenseStore.js";
 import { getWeatherForecastForLocation, mockWeatherForecast } from "./weatherTool.js";
@@ -37,9 +39,9 @@ export class AgriSenseService {
     private readonly intakeService = new IntakeService(getDefaultIntakeStore()),
     private readonly store: AgriSenseStore = getDefaultAgriSenseStore(),
     private readonly weatherProvider: WeatherProvider = new OpenMeteoWeatherProvider(),
-    private readonly knowledgeRetriever: KnowledgeRetriever = defaultKnowledgeRetriever,
     private readonly memoryOutcomes: MemoryOutcomeService = getDefaultMemoryOutcomeService(),
     private readonly knowledgeQa: KnowledgeAnswerer = knowledgeAnswerer,
+    private readonly policyExtractor: GroundedPolicyExtractor = getDefaultGroundedPolicyExtractor(),
   ) {}
 
   async startSession(input: Omit<IntakeRequest, "message"> = {}): Promise<AgriSenseMessageResult> {
@@ -62,25 +64,19 @@ export class AgriSenseService {
         request.message,
         request.preferredLanguage ?? intake.profile.preferredLanguage,
       );
-      const tenantId = await this.resolveKnowledgeTenant(request, intake.profile.locationText);
+      const tenantIds = await resolveKnowledgeTenants({
+        tenantId: request.tenantId,
+        userId: request.userId,
+        locationText: intake.profile.locationText,
+      });
       const qa = await this.knowledgeQa.answer({
         question: request.message,
-        tenantId,
+        tenantIds,
         language,
         sessionId: intake.sessionId,
         userId: request.userId ?? intake.farmerId,
       });
-      for (const step of qa.steps) {
-        await this.trace(intake.sessionId, trace, {
-          kind: step.status === "error" ? "error" : "tool",
-          toolName: `langgraph.${step.node}`,
-          parameters: step.input,
-          rawResponse: step.output,
-          status: step.status,
-          errorMessage: step.errorMessage,
-          latencyMs: step.latencyMs,
-        });
-      }
+      await this.traceKnowledgeSteps(intake.sessionId, trace, qa.steps);
       return {
         sessionId: intake.sessionId,
         farmerId: intake.farmerId,
@@ -108,11 +104,13 @@ export class AgriSenseService {
       bdappsMobile: intake.profile.bdappsMobile ?? request.bdappsMobile,
       language: normalizeLanguage(request.preferredLanguage ?? intake.profile.preferredLanguage),
       cropId: request.selectedCrop ?? intake.profile.currentCrop,
+      includeMemory: request.useMemory !== false,
+      includeKnowledge: false,
       refresh: request.triggerReason === "profile_updated",
       limit: 8,
     });
     trace.push(...context.trace);
-    memoryTrace.push(...context.trace);
+    memoryTrace.push(...context.trace.filter(isMemoryTraceEvent));
 
     if (request.useMemory !== false) {
       const memoryStarted = Date.now();
@@ -286,18 +284,23 @@ export class AgriSenseService {
       intake.profile.currentCrop,
       request.selectedCrop,
     ].filter(Boolean).join(" "));
-    const retrieverEvidence = await this.knowledgeRetriever.retrieve({
-      message: request.message,
-      profile: intake.profile,
-      weather,
-      language,
-      userId: request.userId,
+    const tenantIds = await resolveKnowledgeTenants({
       tenantId: request.tenantId,
+      userId: request.userId,
+      locationText: intake.profile.locationText,
     });
-    const retrievedEvidence = uniqueEvidence([
-      ...mapContextKbHits(context),
-      ...retrieverEvidence,
-    ]);
+    const knowledge = await this.knowledgeQa.answer({
+      question: retrievalQuery,
+      tenantIds,
+      cropId: request.selectedCrop ?? intake.profile.currentCrop,
+      limit: 8,
+      purpose: "evidence",
+      language,
+      sessionId: intake.sessionId,
+      userId: request.userId ?? intake.farmerId,
+    });
+    await this.traceKnowledgeSteps(intake.sessionId, trace, knowledge.steps);
+    const retrievedEvidence = uniqueEvidence(knowledge.evidence);
     const ragTrace = await this.trace(intake.sessionId, trace, {
       kind: "tool",
       toolName: "rag.retrieve",
@@ -305,8 +308,14 @@ export class AgriSenseService {
         profile: intake.profile,
         language,
         normalizedQuery: retrievalQuery,
+        tenantIds,
       },
-      rawResponse: { chunks: retrievedEvidence, count: retrievedEvidence.length },
+      rawResponse: {
+        chunks: retrievedEvidence,
+        count: retrievedEvidence.length,
+        sourceLayer: knowledge.sourceLayer,
+        answered: knowledge.answered,
+      },
       status: "success",
       latencyMs: Date.now() - ragStarted,
     });
@@ -329,8 +338,55 @@ export class AgriSenseService {
       };
     }
 
+    const policyStarted = Date.now();
+    const groundedPolicy = await this.policyExtractor.extract({
+      evidence: retrievedEvidence,
+      sourceLayer: knowledge.sourceLayer,
+      crops: ["rice", "maize", "potato", "mustard", "tomato"],
+      district: intake.profile.locationText,
+      season: intake.profile.targetSeason,
+      purpose: "planning",
+      sessionId: intake.sessionId,
+      userId: request.userId ?? intake.farmerId,
+    });
+    const policyExtractTrace = await this.trace(intake.sessionId, trace, {
+      kind: "tool",
+      toolName: "policy.extract",
+      parameters: {
+        sourceLayer: knowledge.sourceLayer,
+        evidenceIds: retrievedEvidence.map((item) => item.id),
+        district: intake.profile.locationText,
+        season: intake.profile.targetSeason,
+      },
+      rawResponse: {
+        status: groundedPolicy.status,
+        candidateCounts: {
+          ranking: groundedPolicy.ranking.length,
+          season: groundedPolicy.season.length,
+          fertilizer: groundedPolicy.fertilizer.length,
+          pest: groundedPolicy.pest.length,
+        },
+      },
+      status: groundedPolicy.status === "extraction-failed" ? "error" : "success",
+      errorMessage: groundedPolicy.status === "extraction-failed" ? "Evidence policy extraction failed; deterministic baselines retained." : undefined,
+      latencyMs: Date.now() - policyStarted,
+    });
+    sourceTraceIds.push(policyExtractTrace.traceId!);
+    const policyValidationTrace = await this.trace(intake.sessionId, trace, {
+      kind: "tool",
+      toolName: "policy.validate",
+      parameters: { bounds: "crop/date/nutrient/risk/citation" },
+      rawResponse: {
+        acceptedEvidenceIds: groundedPolicy.acceptedEvidenceIds,
+        rejected: groundedPolicy.rejected,
+      },
+      status: "success",
+      latencyMs: 0,
+    });
+    sourceTraceIds.push(policyValidationTrace.traceId!);
+
     const cropStarted = Date.now();
-    const cropRankings = rankCrops(intake.profile, weather, retrievedEvidence);
+    const cropRankings = rankCrops(intake.profile, weather, retrievedEvidence, 3, groundedPolicy);
     const cropTrace = await this.trace(intake.sessionId, trace, {
       kind: "tool",
       toolName: "crop.rank",
@@ -357,6 +413,7 @@ export class AgriSenseService {
         farmProfile: intake.profile,
         weather,
         retrievedEvidence,
+        groundedPolicy,
         cropRankings,
         context,
         trace,
@@ -383,6 +440,7 @@ export class AgriSenseService {
         selectedCropReason: selected.reason,
         sourceTraceIds,
         retrievedEvidence,
+        groundedPolicy,
       }), language),
       weatherIds,
     );
@@ -488,6 +546,7 @@ export class AgriSenseService {
       farmProfile: intake.profile,
       weather,
       retrievedEvidence,
+      groundedPolicy,
       cropRankings,
       seasonPlan,
       context,
@@ -583,23 +642,22 @@ export class AgriSenseService {
     return nextEvent;
   }
 
-  private async resolveKnowledgeTenant(request: IntakeRequest, locationText?: string): Promise<string | undefined> {
-    if (request.tenantId && request.tenantId !== HUB) return request.tenantId;
-    const tenantStore = getKbRuntime().tenantStore;
-
-    if (request.userId) {
-      const associated = await tenantStore.getTenantForUser(request.userId);
-      if (associated?.slug && associated.slug !== HUB) return associated.slug;
+  private async traceKnowledgeSteps(
+    sessionId: string,
+    trace: IntakeTraceEvent[],
+    steps: Awaited<ReturnType<KnowledgeAnswerer["answer"]>>["steps"],
+  ): Promise<void> {
+    for (const step of steps) {
+      await this.trace(sessionId, trace, {
+        kind: step.status === "error" ? "error" : "tool",
+        toolName: `langgraph.${step.node}`,
+        parameters: step.input,
+        rawResponse: step.output,
+        status: step.status,
+        errorMessage: step.errorMessage,
+        latencyMs: step.latencyMs,
+      });
     }
-
-    const locationCandidates = [...new Set(
-      (locationText ?? "").split(",").map((part) => part.trim()).filter(Boolean).reverse(),
-    )];
-    for (const district of locationCandidates) {
-      const resolved = await tenantStore.resolveTenantIdForDistrict(district);
-      if (resolved !== HUB) return resolved;
-    }
-    return undefined;
   }
 }
 
@@ -659,25 +717,12 @@ function summarizeWeather(weather: WeatherForecast): Record<string, number> {
   };
 }
 
-function mapContextKbHits(context: ContextBundle | undefined) {
-  return (context?.kbHits ?? []).map((hit, index) => ({
-    id: hit.docKey ? `kb:${hit.docKey}` : `kb:${index}`,
-    source: "rag" as const,
-    title: hit.source ?? hit.docKey ?? "Knowledge base",
-    content: hit.text,
-    citation: hit.citation,
-    crop: typeof hit.docKey === "string" ? hit.docKey.split(":")[0] : undefined,
-    metadata: {
-      score: hit.score,
-      scope: hit.scope,
-      tenantId: hit.tenantId,
-      page: hit.page,
-    },
-  }));
-}
-
 function uniqueEvidence<T extends { id: string }>(items: T[]): T[] {
   return uniqueById(items);
+}
+
+function isMemoryTraceEvent(event: IntakeTraceEvent): boolean {
+  return /(?:memory|outcomes|mem0)/i.test(event.toolName ?? "");
 }
 
 function uniqueById<T extends { id: string }>(items: T[]): T[] {

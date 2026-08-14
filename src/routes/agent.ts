@@ -11,6 +11,7 @@ import { runPipeline, type OrchestratorProfile } from "../agent/orchestrator.js"
 import { getKbRuntime } from "../kb/runtime.js";
 import { HUB } from "../kb/tenancy.js";
 import { queryKnowledgeBase } from "../tools/kb.js";
+import { detectInputLanguage, type SupportedLanguage } from "../language/localization.js";
 import { runTraced } from "../tools/trace.js";
 import { getDefaultExtractor } from "../llm/provider.js";
 import {
@@ -29,6 +30,9 @@ export interface PriceContext {
   district?: string;
   farmLat?: number;
   farmLon?: number;
+  sessionId?: string;
+  userId?: string;
+  language?: SupportedLanguage;
 }
 
 /** Injectable runtime so the route is testable without network/keys. */
@@ -60,7 +64,14 @@ let runtime: AgentRuntime = {
   queryKb: async (query, cropId, ctx) => {
     const { tenantStore } = getKbRuntime();
     const tenantId = ctx.district ? await tenantStore.resolveTenantIdForDistrict(ctx.district) : undefined;
-    const { hits } = await queryKnowledgeBase(query, { tenantId, cropId });
+    const { hits } = await queryKnowledgeBase(query, {
+      tenantId,
+      cropId,
+      purpose: "answer",
+      language: detectInputLanguage(query, ctx.language),
+      sessionId: ctx.sessionId,
+      userId: ctx.userId,
+    });
     return hits.map((h) => ({ citation: h.citation, text: h.text }));
   },
 };
@@ -74,7 +85,12 @@ export const agentRouter: Router = Router();
 
 agentRouter.post("/agent/message", async (req, res, next) => {
   try {
-    const { sessionId, message } = req.body as { sessionId?: string; message?: string };
+    const { sessionId, message, userId, preferredLanguage } = req.body as {
+      sessionId?: string;
+      message?: string;
+      userId?: string;
+      preferredLanguage?: SupportedLanguage;
+    };
     if (typeof message !== "string" || !message.trim()) {
       return res.status(400).json({ error: "message is required" });
     }
@@ -130,7 +146,12 @@ agentRouter.post("/agent/message", async (req, res, next) => {
           farmLat: profile.lat ?? undefined,
           farmLon: profile.lon ?? undefined,
         }),
-      queryKb: (query, cropId) => runtime.queryKb(query, cropId, { district: profile.district }),
+      queryKb: (query, cropId) => runtime.queryKb(query, cropId, {
+        district: profile.district,
+        sessionId: session.id,
+        userId,
+        language: preferredLanguage,
+      }),
       knowledgeQuery: message,
       chosenCropId: state.currentCrop,
     });

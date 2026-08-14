@@ -223,12 +223,23 @@ export class AgriSenseWorkspaceService {
         LIMIT 1
       ) p ON TRUE
       WHERE
-        (${uuidOrNull(input.farmId)}::uuid IS NOT NULL AND f."id" = ${uuidOrNull(input.farmId)}::uuid)
-        OR (${uuidOrNull(input.farmerId)}::uuid IS NOT NULL AND fp."id" = ${uuidOrNull(input.farmerId)}::uuid)
-        OR (${uuidOrNull(input.sessionId)}::uuid IS NOT NULL AND s."id" = ${uuidOrNull(input.sessionId)}::uuid)
-        OR (${uuidOrNull(input.userId)}::uuid IS NOT NULL AND (fp."user_id" = ${uuidOrNull(input.userId)}::uuid OR s."user_id" = ${uuidOrNull(input.userId)}::uuid))
-        OR (${input.bdappsMobile ?? null}::text IS NOT NULL AND fp."bdapps_mobile" = ${input.bdappsMobile ?? null})
-        OR (${uuidOrNull(input.farmId)}::uuid IS NULL AND ${uuidOrNull(input.farmerId)}::uuid IS NULL AND ${uuidOrNull(input.sessionId)}::uuid IS NULL AND ${uuidOrNull(input.userId)}::uuid IS NULL AND ${input.bdappsMobile ?? null}::text IS NULL)
+        (
+          ${uuidOrNull(input.userId)}::uuid IS NOT NULL
+          AND (fp."user_id" = ${uuidOrNull(input.userId)}::uuid OR s."user_id" = ${uuidOrNull(input.userId)}::uuid)
+          AND (${uuidOrNull(input.farmId)}::uuid IS NULL OR f."id" = ${uuidOrNull(input.farmId)}::uuid)
+          AND (${uuidOrNull(input.farmerId)}::uuid IS NULL OR fp."id" = ${uuidOrNull(input.farmerId)}::uuid)
+          AND (${uuidOrNull(input.sessionId)}::uuid IS NULL OR s."id" = ${uuidOrNull(input.sessionId)}::uuid)
+        )
+        OR (
+          ${uuidOrNull(input.userId)}::uuid IS NULL
+          AND (
+            (${uuidOrNull(input.farmId)}::uuid IS NOT NULL AND f."id" = ${uuidOrNull(input.farmId)}::uuid)
+            OR (${uuidOrNull(input.farmerId)}::uuid IS NOT NULL AND fp."id" = ${uuidOrNull(input.farmerId)}::uuid)
+            OR (${uuidOrNull(input.sessionId)}::uuid IS NOT NULL AND s."id" = ${uuidOrNull(input.sessionId)}::uuid)
+            OR (${input.bdappsMobile ?? null}::text IS NOT NULL AND fp."bdapps_mobile" = ${input.bdappsMobile ?? null})
+            OR (${uuidOrNull(input.farmId)}::uuid IS NULL AND ${uuidOrNull(input.farmerId)}::uuid IS NULL AND ${uuidOrNull(input.sessionId)}::uuid IS NULL AND ${input.bdappsMobile ?? null}::text IS NULL)
+          )
+        )
       ORDER BY "updated_at" DESC
       LIMIT ${limit}
     `;
@@ -239,11 +250,27 @@ export class AgriSenseWorkspaceService {
       SELECT "id", "farmer_id", "farm_id", "status", "channel", "selected_crop", "summary", "updated_at"
       FROM "agent_sessions"
       WHERE
-        (${uuidOrNull(input.sessionId)}::uuid IS NOT NULL AND "id" = ${uuidOrNull(input.sessionId)}::uuid)
-        OR (${uuidOrNull(input.farmId)}::uuid IS NOT NULL AND "farm_id" = ${uuidOrNull(input.farmId)}::uuid)
-        OR (${uuidOrNull(input.farmerId)}::uuid IS NOT NULL AND "farmer_id" = ${uuidOrNull(input.farmerId)}::uuid)
-        OR (${uuidOrNull(input.userId)}::uuid IS NOT NULL AND "user_id" = ${uuidOrNull(input.userId)}::uuid)
-        OR (${uuidOrNull(input.farmId)}::uuid IS NULL AND ${uuidOrNull(input.farmerId)}::uuid IS NULL AND ${uuidOrNull(input.sessionId)}::uuid IS NULL AND ${uuidOrNull(input.userId)}::uuid IS NULL)
+        (
+          ${uuidOrNull(input.userId)}::uuid IS NOT NULL
+          AND (
+            "user_id" = ${uuidOrNull(input.userId)}::uuid
+            OR "farmer_id" IN (
+              SELECT "id" FROM "farmer_profiles" WHERE "user_id" = ${uuidOrNull(input.userId)}::uuid
+            )
+          )
+          AND (${uuidOrNull(input.sessionId)}::uuid IS NULL OR "id" = ${uuidOrNull(input.sessionId)}::uuid)
+          AND (${uuidOrNull(input.farmId)}::uuid IS NULL OR "farm_id" = ${uuidOrNull(input.farmId)}::uuid)
+          AND (${uuidOrNull(input.farmerId)}::uuid IS NULL OR "farmer_id" = ${uuidOrNull(input.farmerId)}::uuid)
+        )
+        OR (
+          ${uuidOrNull(input.userId)}::uuid IS NULL
+          AND (
+            (${uuidOrNull(input.sessionId)}::uuid IS NOT NULL AND "id" = ${uuidOrNull(input.sessionId)}::uuid)
+            OR (${uuidOrNull(input.farmId)}::uuid IS NOT NULL AND "farm_id" = ${uuidOrNull(input.farmId)}::uuid)
+            OR (${uuidOrNull(input.farmerId)}::uuid IS NOT NULL AND "farmer_id" = ${uuidOrNull(input.farmerId)}::uuid)
+            OR (${uuidOrNull(input.farmId)}::uuid IS NULL AND ${uuidOrNull(input.farmerId)}::uuid IS NULL AND ${uuidOrNull(input.sessionId)}::uuid IS NULL)
+          )
+        )
       ORDER BY "updated_at" DESC
       LIMIT ${limit}
     `;

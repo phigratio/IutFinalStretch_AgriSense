@@ -1,6 +1,6 @@
 import { loadTable, type Row, type SourceColumns, toSource } from "../data/loader.js";
 import { CROP_IDS, isCropId, resolveCropId, type CropId } from "../data/crops.js";
-import type { WeatherForecast } from "../agrisense/types.js";
+import type { GroundedPlanningPolicy, WeatherForecast } from "../agrisense/types.js";
 
 export type PestIssueType = "pest" | "disease";
 export type PestSeverity = "low" | "medium" | "high";
@@ -59,6 +59,7 @@ export interface PestRisk {
   };
   citation: string;
   source: SourceColumns;
+  policyCitations?: string[];
 }
 
 export interface PestRiskAssessmentInput {
@@ -84,7 +85,10 @@ export interface PestRiskAssessment {
 
 const SAFETY_NOTE = "Follow local DAE/SAAO advice and product label dosage before pesticide or fungicide use.";
 
-export function assessPestDiseaseRisk(input: PestRiskAssessmentInput): PestRiskAssessment {
+export function assessPestDiseaseRisk(
+  input: PestRiskAssessmentInput,
+  groundedPolicy?: GroundedPlanningPolicy,
+): PestRiskAssessment {
   if (!isCropId(input.cropId)) {
     throw new Error(`Unsupported cropId: ${input.cropId}`);
   }
@@ -100,6 +104,7 @@ export function assessPestDiseaseRisk(input: PestRiskAssessmentInput): PestRiskA
   const risks = loadPestRules()
     .filter((rule) => rule.cropId === input.cropId)
     .map((rule) => scoreRule(rule, normalizedStage, input.daysAfterSowing, input.areaAcres, weatherFeatures))
+    .map((risk) => applyGroundedPestPolicy(risk, groundedPolicy))
     .filter((risk) => risk.score >= 25)
     .sort((a, b) => b.score - a.score);
 
@@ -112,9 +117,47 @@ export function assessPestDiseaseRisk(input: PestRiskAssessmentInput): PestRiskA
     weatherFeatures,
     highestSeverity: highestSeverity(risks),
     risks,
-    citations: [...new Set(risks.map((risk) => risk.citation))],
+    citations: [...new Set(risks.flatMap((risk) => [risk.citation, ...(risk.policyCitations ?? [])]))],
     safetyNote: SAFETY_NOTE,
   };
+}
+
+function applyGroundedPestPolicy(risk: PestRisk, policy?: GroundedPlanningPolicy): PestRisk {
+  const rules = policy?.pest.filter((rule) =>
+    cropMatches(rule.crop, risk.cropId) && issueMatches(rule.issueName, risk.issueName)) ?? [];
+  if (!rules.length) return risk;
+  const riskAdjustment = Math.max(-15, Math.min(15,
+    rules.reduce((sum, rule) => sum + (rule.riskAdjustmentPoints ?? 0), 0)));
+  const score = Math.max(0, Math.min(100, Math.round(risk.score + riskAdjustment)));
+  const prevention = rules.map((rule) => rule.prevention).filter(Boolean).join(" ");
+  const treatment = rules.map((rule) => rule.treatment).filter(Boolean).join(" ");
+  return {
+    ...risk,
+    score,
+    severity: severityForScore(score),
+    matchedConditions: [
+      ...risk.matchedConditions,
+      ...(riskAdjustment ? [`cited policy risk adjustment ${riskAdjustment > 0 ? "+" : ""}${riskAdjustment}`] : []),
+    ],
+    prevention: prevention
+      ? { ...risk.prevention, text: `${prevention} ${SAFETY_NOTE}` }
+      : risk.prevention,
+    treatment: treatment
+      ? { ...risk.treatment, text: `${treatment} ${SAFETY_NOTE}` }
+      : risk.treatment,
+    policyCitations: [...new Set(rules.map((rule) => rule.citation))],
+  };
+}
+
+function cropMatches(policyCrop: string, cropId: CropId): boolean {
+  const normalize = (value: string) => value === "rice_t_aman" || value === "rice_boro" ? "rice" : value;
+  return normalize(policyCrop.toLowerCase().replace(/-/g, "_")) === normalize(cropId);
+}
+
+function issueMatches(left: string, right: string): boolean {
+  const tokens = (value: string) => new Set(value.toLowerCase().split(/[^a-z0-9]+/).filter((token) => token.length > 2));
+  const leftTokens = tokens(left);
+  return [...tokens(right)].some((token) => leftTokens.has(token));
 }
 
 export function loadPestRules(): PestRule[] {

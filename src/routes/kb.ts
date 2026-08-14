@@ -3,6 +3,8 @@ import { getKbRuntime } from "../kb/runtime.js";
 import { assertTenantWriteAccess, TenantAccessError, HUB } from "../kb/tenancy.js";
 import { resolvePriceSignalFrom, type PriceObservationLike } from "../kb/priceStore.js";
 import { searchKB } from "../kb/vectorKb.js";
+import { queryKnowledgeBase } from "../tools/kb.js";
+import { normalizeLanguage } from "../language/localization.js";
 import { resolveTableFrom, type TableKind } from "../kb/tableStore.js";
 import { loadTable } from "../data/loader.js";
 import { assertTenantAccess } from "../kb/tenancy.js";
@@ -31,18 +33,31 @@ kbRouter.get("/search", async (req, res, next) => {
       ? String(req.query.tenantId)
       : district ? await tenantStore.resolveTenantIdForDistrict(district) : HUB;
     const includeUnverified = req.query.includeUnverified === "true";
+    const requestUserId = req.header("x-user-id") ?? undefined;
     if (tenantId === HUB && includeUnverified) {
       const authorization = req.header("authorization");
       if (!authorization?.startsWith("Bearer ") || !verifyAuthToken(authorization.slice(7))) {
         res.status(401).json({ error: "Admin authentication required to search draft entries" }); return;
       }
     } else if (tenantId !== HUB && (req.query.tenantId || includeUnverified)) {
-      const userId = req.header("x-user-id");
-      if (!userId) { res.status(401).json({ error: "x-user-id header required" }); return; }
-      await assertTenantAccess(tenantStore, userId, tenantId);
+      if (!requestUserId) { res.status(401).json({ error: "x-user-id header required" }); return; }
+      await assertTenantAccess(tenantStore, requestUserId, tenantId);
     }
-    const hits = await searchKB(query, { tenantId, cropId: req.query.cropId ? String(req.query.cropId) : undefined, includeUnverified });
-    res.json({ tenantId, hits, citations: [...new Set(hits.map((h) => h.citation))] });
+    const cropId = req.query.cropId ? String(req.query.cropId) : undefined;
+    if (includeUnverified) {
+      const hits = await searchKB(query, { tenantId, cropId, includeUnverified: true });
+      res.json({ tenantId, hits, citations: [...new Set(hits.map((h) => h.citation))], sourceLayer: "debug-unverified" });
+      return;
+    }
+    const result = await queryKnowledgeBase(query, {
+      tenantId: tenantId === HUB ? undefined : tenantId,
+      cropId,
+      purpose: "evidence",
+      language: normalizeLanguage(String(req.query.language ?? "en")),
+      sessionId: req.query.sessionId ? String(req.query.sessionId) : undefined,
+      userId: requestUserId,
+    });
+    res.json({ tenantId, ...result });
   } catch (err) {
     if (err instanceof TenantAccessError) { res.status(403).json({ error: err.message }); return; }
     next(err);

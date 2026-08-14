@@ -1,6 +1,7 @@
 import { Router, type Request, type Response } from "express";
 import { contextHydrator, type ContextHydrator } from "../context/contextService.js";
 import { normalizeLanguage } from "../language/localization.js";
+import { verifyAuthToken } from "../auth/tokens.js";
 
 export function createContextRouter(service: ContextHydrator = contextHydrator): Router {
   const router = Router();
@@ -17,7 +18,7 @@ export function createContextRouter(service: ContextHydrator = contextHydrator):
     try {
       res.json(await service.hydrate({
         message: asString(req.body.message),
-        userId: asString(req.body.userId),
+        userId: authenticatedUserIdFor(req) ?? asString(req.body.userId),
         tenantId: asString(req.body.tenantId),
         farmerId: asString(req.body.farmerId),
         farmId: asString(req.body.farmId),
@@ -39,7 +40,7 @@ export function createContextRouter(service: ContextHydrator = contextHydrator):
 function parseContextQuery(req: Request) {
   return {
     message: asString(req.query.message),
-    userId: asString(req.query.userId),
+    userId: authenticatedUserIdFor(req) ?? asString(req.query.userId),
     tenantId: asString(req.query.tenantId),
     farmerId: asString(req.query.farmerId),
     farmId: asString(req.query.farmId),
@@ -50,6 +51,12 @@ function parseContextQuery(req: Request) {
     refresh: asString(req.query.refresh) === "true",
     limit: numberValue(req.query.limit),
   };
+}
+
+function authenticatedUserIdFor(req: Request): string | undefined {
+  const authorization = req.get("authorization");
+  if (!authorization?.startsWith("Bearer ")) return undefined;
+  return verifyAuthToken(authorization.slice("Bearer ".length))?.sub;
 }
 
 function asString(value: unknown): string | undefined {

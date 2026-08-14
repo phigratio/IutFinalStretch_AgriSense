@@ -7,12 +7,17 @@ import { agriSenseService, AgriSenseService } from "../agrisense/agrisenseServic
 import { agriSenseWorkspaceService, AgriSenseWorkspaceService } from "../agrisense/workspaceService.js";
 import { verifyAuthToken } from "../auth/tokens.js";
 
-function userIdFor(req: Request): string | undefined {
+function authenticatedUserIdFor(req: Request): string | undefined {
   const authorization = req.get("authorization");
   if (authorization?.startsWith("Bearer ")) {
     return verifyAuthToken(authorization.slice("Bearer ".length))?.sub;
   }
-  return typeof req.body?.userId === "string" ? req.body.userId : undefined;
+  return undefined;
+}
+
+function userIdFor(req: Request): string | undefined {
+  return authenticatedUserIdFor(req)
+    ?? (typeof req.body?.userId === "string" ? req.body.userId : undefined);
 }
 
 export function createAgriSenseRouter(
@@ -139,7 +144,7 @@ export function createAgriSenseRouter(
     try {
       res.json(
         await service.getMemory({
-          userId: stringQuery(req.query.userId),
+          userId: authenticatedUserIdFor(req) ?? stringQuery(req.query.userId),
           farmerId: stringQuery(req.query.farmerId),
           farmId: stringQuery(req.query.farmId),
           bdappsMobile: stringQuery(req.query.bdappsMobile),
@@ -155,7 +160,7 @@ export function createAgriSenseRouter(
     try {
       res.json(
         await workspaceService.getWorkspace({
-          userId: stringQuery(req.query.userId),
+          userId: authenticatedUserIdFor(req) ?? stringQuery(req.query.userId),
           farmerId: stringQuery(req.query.farmerId),
           farmId: stringQuery(req.query.farmId),
           sessionId: stringQuery(req.query.sessionId),

@@ -12,6 +12,8 @@ import {
   type CostBreakdownItem,
   type CropRecommendation,
   type FinancialProjection,
+  type GroundedFertilizerRule,
+  type GroundedPlanningPolicy,
   type RetrievedEvidence,
   type SeasonPlanResult,
   type SeasonPlanTask,
@@ -38,6 +40,7 @@ export interface BuildSeasonPlanOptions {
   selectedCropReason?: string;
   sourceTraceIds?: string[];
   retrievedEvidence?: RetrievedEvidence[];
+  groundedPolicy?: GroundedPlanningPolicy;
 }
 
 const CROPS: CropBaseline[] = [
@@ -108,7 +111,13 @@ const CROPS: CropBaseline[] = [
   },
 ];
 
-export function rankCrops(profile: IntakeProfile, weather: WeatherForecast, evidence: RetrievedEvidence[] = [], limit = 3): CropRecommendation[] {
+export function rankCrops(
+  profile: IntakeProfile,
+  weather: WeatherForecast,
+  evidence: RetrievedEvidence[] = [],
+  limit = 3,
+  groundedPolicy?: GroundedPlanningPolicy,
+): CropRecommendation[] {
   const area = profile.sizeAcres ?? 1;
   const budget = profile.budgetBdt ?? 0;
   const season = normalizePlanningSeason(profile.targetSeason);
@@ -124,9 +133,12 @@ export function rankCrops(profile: IntakeProfile, weather: WeatherForecast, evid
     const evidenceFit = computeEvidenceFit(crop.crop, evidence);
     const totalCostBdt = roundMoney(crop.costBdtPerAcre * area);
     const budgetFit = budget > 0 ? clamp(budget / totalCostBdt, 0, 1) : 0.2;
-    const suitabilityScore = Math.round(
+    const baselineScore = Math.round(
       100 * (0.25 * soilFit + 0.22 * seasonFit + 0.18 * waterFit + 0.15 * tempFit + 0.1 * budgetFit + 0.1 * evidenceFit),
     );
+    const policyRules = groundedPolicy?.ranking.filter((rule) => cropMatches(rule.crop, crop.crop)) ?? [];
+    const policyAdjustment = clamp(policyRules.reduce((sum, rule) => sum + rule.adjustmentPoints, 0), -10, 10);
+    const suitabilityScore = Math.round(clamp(baselineScore + policyAdjustment, 0, 100));
     const expectedYieldKg = Math.round(crop.yieldKgPerAcre * area * yieldMultiplier(suitabilityScore));
     const expectedRevenueBdt = roundMoney(expectedYieldKg * crop.farmGatePriceBdtKg);
     const netProfitBdt = roundMoney(expectedRevenueBdt - totalCostBdt);
@@ -147,8 +159,8 @@ export function rankCrops(profile: IntakeProfile, weather: WeatherForecast, evid
       roiPct,
       breakEvenYieldKg,
       factors: { soilFit, seasonFit, waterFit, tempFit, budgetFit, evidenceFit },
-      reasoning: `${crop.crop} scored ${suitabilityScore}/100 from ${soil || "unknown"} soil, ${season || "unknown"} season, ${profile.waterAvailability ?? "unknown"} water, ${round2(rain7d)}mm 7-day rain, ${round2(meanTemp)}C mean forecast temperature, and ${Math.round(evidenceFit * 100)}% retrieved evidence fit.`,
-      citations: uniqueStrings([crop.citation, ...evidence.filter((item) => item.crop === crop.crop || item.content.toLowerCase().includes(crop.crop)).map((item) => item.citation ?? item.id)]),
+      reasoning: `${crop.crop} scored ${suitabilityScore}/100 from ${soil || "unknown"} soil, ${season || "unknown"} season, ${profile.waterAvailability ?? "unknown"} water, ${round2(rain7d)}mm 7-day rain, ${round2(meanTemp)}C mean forecast temperature, and ${Math.round(evidenceFit * 100)}% retrieved evidence fit.${policyAdjustment ? ` Validated evidence policy adjusted the baseline by ${policyAdjustment > 0 ? "+" : ""}${policyAdjustment} points.` : ""}`,
+      citations: uniqueStrings([crop.citation, ...evidence.filter((item) => item.crop === crop.crop || item.content.toLowerCase().includes(crop.crop)).map((item) => item.citation ?? item.id), ...policyRules.map((rule) => rule.citation)]),
     };
   })
     .sort((a, b) => b.suitabilityScore - a.suitabilityScore)
@@ -180,12 +192,13 @@ export function buildSeasonPlan(
   crop: CropRecommendation,
   options: BuildSeasonPlanOptions = {},
 ): SeasonPlanResult {
-  const sowDate = chooseSowDate(weather);
-  const duration = CROPS.find((baseline) => baseline.crop === crop.crop)?.durationDays ?? 100;
+  const seasonPolicy = options.groundedPolicy?.season.find((rule) => cropMatches(rule.crop, crop.crop));
+  const sowDate = choosePolicySowDate(weather, seasonPolicy?.sowingWindowStart, seasonPolicy?.sowingWindowEnd);
+  const duration = seasonPolicy?.durationDays ?? CROPS.find((baseline) => baseline.crop === crop.crop)?.durationDays ?? 100;
   const harvestStartDate = addDays(sowDate, duration);
   const harvestEndDate = addDays(harvestStartDate, 7);
   const area = profile.sizeAcres ?? 1;
-  const financials = calculateFinancialProjection(profile, crop);
+  const baselineFinancials = calculateFinancialProjection(profile, crop);
   const cropId = resolveStructuredCropId(crop.crop, profile.targetSeason);
   const fertility = resolveFertility(profile);
   const structured = cropId
@@ -200,7 +213,15 @@ export function buildSeasonPlan(
         },
       })
     : undefined;
-  const scheduledTasks = structured?.tasks ?? fallbackStructuredTasks(profile, crop, sowDate, harvestStartDate, harvestEndDate);
+  const unadjustedTasks = structured?.tasks ?? fallbackStructuredTasks(profile, crop, sowDate, harvestStartDate, harvestEndDate);
+  const scheduledTasks = applyGroundedTaskPolicy(
+    unadjustedTasks,
+    crop.crop,
+    sowDate,
+    duration,
+    options.groundedPolicy,
+  );
+  const financials = reconcilePolicyFinancials(baselineFinancials, unadjustedTasks, scheduledTasks);
   const { tasks, summary } = buildSchedulerTasks({
     crop,
     profile,
@@ -218,11 +239,88 @@ export function buildSeasonPlan(
     tasks,
     financials,
     schedulerSummary: summary,
-    reasoning: `Recommended ${crop.crop} because profile inputs (${profile.locationText}, ${profile.sizeAcres} acres, ${profile.soilType}, ${profile.waterAvailability}, ৳${profile.budgetBdt}, ${profile.targetSeason}) and weather (${weather.daily[0]?.rainfallMm ?? 0}mm rain today, ${weather.daily[0]?.temperatureMaxC ?? 0}C max) produce the highest suitability among ranked crops.`,
+    reasoning: `Recommended ${crop.crop} because profile inputs (${profile.locationText}, ${profile.sizeAcres} acres, ${profile.soilType}, ${profile.waterAvailability}, ৳${profile.budgetBdt}, ${profile.targetSeason}) and weather (${weather.daily[0]?.rainfallMm ?? 0}mm rain today, ${weather.daily[0]?.temperatureMaxC ?? 0}C max) produce the highest suitability among ranked crops.${seasonPolicy ? ` Season timing is constrained by cited evidence ${seasonPolicy.citation}.` : ""}`,
     selectedCropReason: options.selectedCropReason ?? `Selected ${crop.crop} from crop ranking.`,
     sourceTraceIds: options.sourceTraceIds ?? [],
     automationTrigger: options.triggerReason ?? "intake_completed",
     retrievedEvidence: options.retrievedEvidence ?? [],
+    groundedPolicy: options.groundedPolicy,
+  };
+}
+
+function applyGroundedTaskPolicy(
+  tasks: SeasonTask[],
+  crop: string,
+  sowDate: string,
+  durationDays: number,
+  policy?: GroundedPlanningPolicy,
+): SeasonTask[] {
+  const fertilizerRules = policy?.fertilizer.filter((rule) => cropMatches(rule.crop, crop)) ?? [];
+  const seasonRule = policy?.season.find((rule) => cropMatches(rule.crop, crop));
+  const timingTargets = new Map<GroundedFertilizerRule, SeasonTask>();
+  for (const rule of fertilizerRules.filter((item) => item.applicationDayAfterSowing !== undefined)) {
+    const targetDate = addDays(sowDate, rule.applicationDayAfterSowing!);
+    const candidates = tasks.filter((task) => {
+      const correctStage = rule.applicationDayAfterSowing === 0
+        ? task.stage === "basal_fertilizer"
+        : task.stage !== "basal_fertilizer";
+      return correctStage && task.inputs.some((item) => nutrientForInput(item.item) === rule.nutrient);
+    });
+    const target = candidates.sort((left, right) =>
+      Math.abs(Date.parse(left.windowStart) - Date.parse(targetDate))
+      - Math.abs(Date.parse(right.windowStart) - Date.parse(targetDate)))[0];
+    if (target) timingTargets.set(rule, target);
+  }
+  return tasks.map((task) => {
+    let next = { ...task, inputs: task.inputs.map((item) => ({ ...item })) };
+    if (task.stage === "harvest" && seasonRule?.durationDays) {
+      next = {
+        ...next,
+        windowStart: addDays(sowDate, durationDays),
+        windowEnd: addDays(sowDate, durationDays + 14),
+        source: appendSource(next.source, seasonRule.citation),
+      };
+    }
+    for (const rule of fertilizerRules) {
+      const matchingInputs = next.inputs.filter((item) => nutrientForInput(item.item) === rule.nutrient);
+      if (!matchingInputs.length) continue;
+      if (rule.quantityMultiplier !== undefined) {
+        next.inputs = next.inputs.map((item) => nutrientForInput(item.item) === rule.nutrient
+          ? { ...item, qtyForArea: round2(item.qtyForArea * rule.quantityMultiplier!) }
+          : item);
+      }
+      if (rule.applicationDayAfterSowing !== undefined && timingTargets.get(rule) === task) {
+        const date = addDays(sowDate, rule.applicationDayAfterSowing);
+        next.windowStart = date;
+        next.windowEnd = addDays(date, 2);
+      }
+      next.source = appendSource(next.source, rule.citation);
+    }
+    return next;
+  }).sort((a, b) => a.windowStart.localeCompare(b.windowStart));
+}
+
+function reconcilePolicyFinancials(
+  financials: FinancialProjection,
+  before: SeasonTask[],
+  after: SeasonTask[],
+): FinancialProjection {
+  const beforeCost = before.filter((task) => isFertilizerStage(task.stage)).reduce((sum, task) => sum + fertilizerRawCost(task), 0);
+  const afterCost = after.filter((task) => isFertilizerStage(task.stage)).reduce((sum, task) => sum + fertilizerRawCost(task), 0);
+  if (!beforeCost || Math.abs(beforeCost - afterCost) < 0.01) return financials;
+  const costBreakdown = financials.costBreakdown.map((item) => item.category === "fertilizer"
+    ? { ...item, amountBdt: roundMoney(item.amountBdt * afterCost / beforeCost), reasoning: `${item.reasoning} Adjusted by a cited, validated fertilizer policy.` }
+    : item);
+  const totalCostBdt = roundMoney(costBreakdown.reduce((sum, item) => sum + item.amountBdt, 0));
+  const netProfitBdt = roundMoney(financials.expectedRevenueBdt - totalCostBdt);
+  return {
+    ...financials,
+    totalCostBdt,
+    netProfitBdt,
+    roiPct: totalCostBdt ? round2(netProfitBdt / totalCostBdt * 100) : 0,
+    breakEvenYieldKg: financials.pricePerKgBdt ? round2(totalCostBdt / financials.pricePerKgBdt) : 0,
+    budgetSurplusBdt: roundMoney(financials.budgetBdt - totalCostBdt),
+    costBreakdown,
   };
 }
 
@@ -604,6 +702,53 @@ function chooseSowDate(weather: WeatherForecast): string {
     if (rain3d < 30) return weather.daily[index]!.date;
   }
   return weather.daily[0]?.date ?? new Date().toISOString().slice(0, 10);
+}
+
+function choosePolicySowDate(
+  weather: WeatherForecast,
+  windowStart?: string,
+  windowEnd?: string,
+): string {
+  const weatherChoice = chooseSowDate(weather);
+  if (!windowStart || !windowEnd) return weatherChoice;
+  const reference = new Date(`${weatherChoice}T00:00:00Z`);
+  const [startMonth, startDay] = windowStart.split("-").map(Number);
+  const [endMonth, endDay] = windowEnd.split("-").map(Number);
+  const windowFor = (year: number) => {
+    const start = new Date(Date.UTC(year, startMonth! - 1, startDay));
+    const wraps = endMonth! < startMonth! || (endMonth === startMonth && endDay! < startDay!);
+    const end = new Date(Date.UTC(year + (wraps ? 1 : 0), endMonth! - 1, endDay));
+    return { start, end };
+  };
+  const candidates = [reference.getUTCFullYear() - 1, reference.getUTCFullYear(), reference.getUTCFullYear() + 1]
+    .map(windowFor)
+    .sort((a, b) => a.start.getTime() - b.start.getTime());
+  const containing = candidates.find((window) => reference >= window.start && reference <= window.end);
+  if (containing) return weatherChoice;
+  const upcoming = candidates.find((window) => window.start > reference);
+  return (upcoming?.start ?? candidates[candidates.length - 1]!.start).toISOString().slice(0, 10);
+}
+
+function nutrientForInput(item: string): GroundedFertilizerRule["nutrient"] | undefined {
+  const normalized = item.toLowerCase();
+  if (normalized.includes("urea")) return "urea";
+  if (normalized.includes("tsp")) return "tsp";
+  if (normalized.includes("mop")) return "mop";
+  if (normalized.includes("gypsum")) return "gypsum";
+  if (normalized.includes("zinc")) return "zinc";
+  return undefined;
+}
+
+function cropMatches(left: string, right: string): boolean {
+  const normalize = (value: string) => {
+    const crop = value.toLowerCase().replace(/-/g, "_");
+    return crop === "rice_t_aman" || crop === "rice_boro" ? "rice" : crop;
+  };
+  return normalize(left) === normalize(right);
+}
+
+function appendSource(source: string, citation: string): string {
+  return source.includes(citation) ? source : `${source}; policy ${citation}`;
 }
 
 function amountFor(items: CostBreakdownItem[], category: CostBreakdownItem["category"]): number {

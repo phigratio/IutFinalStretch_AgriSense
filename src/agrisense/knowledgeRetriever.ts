@@ -3,6 +3,8 @@ import { buildMultilingualQuery, type SupportedLanguage } from "../language/loca
 import { mem0Client, type Mem0Client } from "../rag/mem0Client.js";
 import { type IntakeProfile } from "../agent/intakeSchema.js";
 import { type RetrievedEvidence, type WeatherForecast } from "./types.js";
+import { knowledgeAnswerer, type KnowledgeAnswerer } from "./knowledgeGraph.js";
+import { resolveKnowledgeTenants } from "../kb/resolveKnowledgeTenant.js";
 
 export interface KnowledgeRetrievalInput {
   message: string;
@@ -133,6 +135,36 @@ export class Mem0KnowledgeRetriever implements KnowledgeRetriever {
   }
 }
 
+/** Shared production retriever backed by the tenant -> global -> government LangGraph. */
+export class OrchestratedKnowledgeRetriever implements KnowledgeRetriever {
+  constructor(private readonly answerer: KnowledgeAnswerer = knowledgeAnswerer) {}
+
+  async retrieve(input: KnowledgeRetrievalInput): Promise<RetrievedEvidence[]> {
+    const tenantIds = await resolveKnowledgeTenants({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      locationText: input.profile.locationText,
+    });
+    const result = await this.answerer.answer({
+      question: buildMultilingualQuery([
+        input.message,
+        input.profile.locationText,
+        input.profile.soilType,
+        input.profile.waterAvailability,
+        input.profile.targetSeason,
+        input.profile.currentCrop,
+      ].filter(Boolean).join(" ")),
+      tenantIds,
+      cropId: input.profile.currentCrop,
+      purpose: "evidence",
+      language: input.language,
+      sessionId: input.profile.sessionId,
+      userId: input.userId ?? input.profile.farmerId,
+    });
+    return result.evidence;
+  }
+}
+
 function mapMem0Results(raw: unknown): RetrievedEvidence[] {
   const list = Array.isArray(raw)
     ? raw
@@ -168,4 +200,4 @@ function uniqueEvidence(items: RetrievedEvidence[]): RetrievedEvidence[] {
   });
 }
 
-export const defaultKnowledgeRetriever = new Mem0KnowledgeRetriever();
+export const defaultKnowledgeRetriever = new OrchestratedKnowledgeRetriever();

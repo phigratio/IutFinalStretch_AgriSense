@@ -3,13 +3,13 @@ import type { KbHit } from "../kb/vectorKb.js";
 import { isBangladeshGovernmentUrl } from "./governmentWebSearch.js";
 import { createKnowledgeAnswerer, type KnowledgeGraphDependencies } from "./knowledgeGraph.js";
 
-function hit(scope: "hub" | "tenant", text: string, score = 0.8): KbHit {
+function hit(scope: "hub" | "tenant", text: string, score = 0.8, tenantId = "dist-gazipur"): KbHit {
   return {
     text,
     score,
     docKey: `${scope}:${text}`,
     scope,
-    tenantId: scope === "tenant" ? "dist-gazipur" : undefined,
+    tenantId: scope === "tenant" ? tenantId : undefined,
     title: text,
     source: scope === "tenant" ? "Gazipur office" : "National KB",
     citation: scope === "tenant" ? "[KB:Gazipur office] (local: dist-gazipur)" : "[KB:National KB]",
@@ -50,6 +50,23 @@ describe("tenant → global → Bangladesh government knowledge graph", () => {
     expect(result.steps.map((step) => step.node)).toEqual(["tenant.retrieve", "tenant.answer"]);
   });
 
+  it("searches every tenant associated with a multi-tenant district", async () => {
+    const deps = dependencies();
+    deps.searchTenant = vi.fn(async (_question, tenantId) => tenantId === "dhaka-b"
+      ? [hit("tenant", "Dhaka B local advice", 0.9, tenantId)]
+      : []);
+    const result = await createKnowledgeAnswerer(deps).answer({
+      question: "local Dhaka advice",
+      tenantIds: ["dhaka-a", "dhaka-b"],
+      purpose: "evidence",
+    });
+
+    expect(deps.searchTenant).toHaveBeenCalledTimes(2);
+    expect(result.sourceLayer).toBe("tenant");
+    expect(result.evidence[0]?.content).toContain("Dhaka B local advice");
+    expect(result.steps[0]?.input.tenantIds).toEqual(["dhaka-a", "dhaka-b"]);
+  });
+
   it("falls through to global when tenant retrieval has no relevant hit", async () => {
     const deps = dependencies({
       tenant: [hit("tenant", "irrelevant", 0.1)],
@@ -63,6 +80,25 @@ describe("tenant → global → Bangladesh government knowledge graph", () => {
     expect(result.sourceLayer).toBe("global");
     expect(deps.searchGlobal).toHaveBeenCalledOnce();
     expect(deps.searchGovernment.search).not.toHaveBeenCalled();
+  });
+
+  it("uses the same hierarchy for evidence-only tools without generating prose", async () => {
+    const deps = dependencies({ global: [hit("hub", "verified planning evidence")] });
+    const result = await createKnowledgeAnswerer(deps).answer({
+      question: "potato planning evidence",
+      tenantId: "dist-gazipur",
+      cropId: "potato",
+      limit: 8,
+      purpose: "evidence",
+    });
+
+    expect(result.sourceLayer).toBe("global");
+    expect(result.evidence).toHaveLength(1);
+    expect(deps.generateAnswer).not.toHaveBeenCalled();
+    expect(deps.searchGlobal).toHaveBeenCalledWith("potato planning evidence", {
+      cropId: "potato",
+      limit: 8,
+    });
   });
 
   it("falls through when a vector hit cannot actually ground an answer", async () => {

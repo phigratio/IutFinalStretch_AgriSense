@@ -44,6 +44,7 @@ interface JoinedProfileRow {
 
 export class InMemoryIntakeStore implements IntakeStore {
   private profiles = new Map<string, IntakeProfile>();
+  private profileOwners = new Map<string, string>();
   readonly traces = new Map<string, IntakeTraceEvent[]>();
 
   async loadOrCreate(input: {
@@ -56,17 +57,24 @@ export class InMemoryIntakeStore implements IntakeStore {
   }): Promise<IntakeProfile> {
     if (input.sessionId) {
       const existing = this.profiles.get(input.sessionId);
+      if (existing && (!input.userId || this.profileOwners.get(input.sessionId) === input.userId)) return existing;
+    }
+
+    if (input.userId) {
+      const ownedSessionId = [...this.profileOwners.entries()].find(([, owner]) => owner === input.userId)?.[0];
+      const existing = ownedSessionId ? this.profiles.get(ownedSessionId) : undefined;
       if (existing) return existing;
     }
 
     const profile: IntakeProfile = {
-      sessionId: input.sessionId ?? randomUUID(),
-      farmerId: input.farmerId ?? randomUUID(),
-      farmId: input.farmId ?? randomUUID(),
+      sessionId: input.userId ? randomUUID() : input.sessionId ?? randomUUID(),
+      farmerId: input.userId ? randomUUID() : input.farmerId ?? randomUUID(),
+      farmId: input.userId ? randomUUID() : input.farmId ?? randomUUID(),
       bdappsMobile: input.bdappsMobile,
       preferredLanguage: normalizeLanguage(input.preferredLanguage) ?? "en",
     };
     this.profiles.set(profile.sessionId!, profile);
+    if (input.userId) this.profileOwners.set(profile.sessionId!, input.userId);
     return profile;
   }
 
@@ -100,24 +108,37 @@ export class PostgresIntakeStore implements IntakeStore {
     channel?: string;
     preferredLanguage?: string;
   }): Promise<IntakeProfile> {
-    if (input.sessionId) {
-      const profile = await this.findBySessionId(input.sessionId);
-      if (profile) return profile;
-    }
-
-    if (input.farmId) {
-      const profile = await this.findByFarmId(input.farmId);
-      if (profile) return profile;
-    }
-
     if (input.userId) {
+      if (input.sessionId) {
+        const profile = await this.findBySessionId(input.sessionId, input.userId);
+        if (profile) return profile;
+      }
+
+      if (input.farmId) {
+        const profile = await this.findByFarmId(input.farmId, input.userId);
+        if (profile) return profile;
+      }
+
       const profile = await this.findByUserId(input.userId);
       if (profile) return profile;
+    } else {
+      if (input.sessionId) {
+        const profile = await this.findBySessionId(input.sessionId);
+        if (profile) return profile;
+      }
+
+      if (input.farmId) {
+        const profile = await this.findByFarmId(input.farmId);
+        if (profile) return profile;
+      }
     }
 
-    const farmerId = input.farmerId ?? randomUUID();
-    const farmId = input.farmId ?? randomUUID();
-    const sessionId = input.sessionId ?? randomUUID();
+    // Client-side IDs are navigation hints, never authority. When a request is
+    // authenticated and none of those IDs belongs to the user, start a clean
+    // profile instead of attaching another farmer's records to this account.
+    const farmerId = input.userId ? randomUUID() : input.farmerId ?? randomUUID();
+    const farmId = input.userId ? randomUUID() : input.farmId ?? randomUUID();
+    const sessionId = input.userId ? randomUUID() : input.sessionId ?? randomUUID();
 
     await this.prisma.$executeRaw`
       INSERT INTO "farmer_profiles" (
@@ -228,7 +249,7 @@ export class PostgresIntakeStore implements IntakeStore {
     await this.prisma.$disconnect();
   }
 
-  private async findBySessionId(sessionId: string): Promise<IntakeProfile | undefined> {
+  private async findBySessionId(sessionId: string, userId?: string): Promise<IntakeProfile | undefined> {
     const rows = await this.prisma.$queryRaw<JoinedProfileRow[]>`
       SELECT
         s."id" AS "session_id",
@@ -250,25 +271,35 @@ export class PostgresIntakeStore implements IntakeStore {
       JOIN "farmer_profiles" fp ON fp."id" = s."farmer_id"
       JOIN "farm_profiles" f ON f."id" = s."farm_id"
       WHERE s."id" = ${sessionId}::uuid
+        AND (
+          ${uuidOrNull(userId)}::uuid IS NULL
+          OR s."user_id" = ${uuidOrNull(userId)}::uuid
+          OR fp."user_id" = ${uuidOrNull(userId)}::uuid
+        )
       LIMIT 1
     `;
     return rows[0] ? mapRow(rows[0]) : undefined;
   }
 
-  private async findByFarmId(farmId: string): Promise<IntakeProfile | undefined> {
+  private async findByFarmId(farmId: string, userId?: string): Promise<IntakeProfile | undefined> {
     const sessionId = randomUUID();
     const rows = await this.prisma.$queryRaw<{ farmer_id: string }[]>`
-      SELECT "farmer_id" FROM "farm_profiles" WHERE "id" = ${farmId}::uuid LIMIT 1
+      SELECT f."farmer_id"
+      FROM "farm_profiles" f
+      JOIN "farmer_profiles" fp ON fp."id" = f."farmer_id"
+      WHERE f."id" = ${farmId}::uuid
+        AND (${uuidOrNull(userId)}::uuid IS NULL OR fp."user_id" = ${uuidOrNull(userId)}::uuid)
+      LIMIT 1
     `;
     const row = rows[0];
     if (!row) return undefined;
 
     await this.prisma.$executeRaw`
-      INSERT INTO "agent_sessions" ("id", "farmer_id", "farm_id", "channel", "status")
-      VALUES (${sessionId}::uuid, ${row.farmer_id}::uuid, ${farmId}::uuid, 'web', 'intake')
+      INSERT INTO "agent_sessions" ("id", "user_id", "farmer_id", "farm_id", "channel", "status")
+      VALUES (${sessionId}::uuid, ${uuidOrNull(userId)}::uuid, ${row.farmer_id}::uuid, ${farmId}::uuid, 'web', 'intake')
     `;
 
-    return this.findBySessionId(sessionId);
+    return this.findBySessionId(sessionId, userId);
   }
 
   private async findByUserId(userId: string): Promise<IntakeProfile | undefined> {
@@ -281,7 +312,7 @@ export class PostgresIntakeStore implements IntakeStore {
       LIMIT 1
     `;
     const farmId = rows[0]?.farm_id;
-    return farmId ? this.findByFarmId(farmId) : undefined;
+    return farmId ? this.findByFarmId(farmId, userId) : undefined;
   }
 }
 

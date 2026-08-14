@@ -3,6 +3,7 @@ import { authenticate, requireRole, type AuthenticatedRequest } from "../middlew
 import { getDefaultOnboardingStore, getOnboardingMissingFields, isOnboardingComplete, type OnboardingStore, type OnboardingInput } from "../onboarding/store.js";
 import { getDefaultAuthStore, type AuthStore } from "../auth/store.js";
 import { getKbRuntime } from "../kb/runtime.js";
+import type { TenantContextRecord, TenantRecord } from "../kb/tenancy.js";
 import { reverseGeocodeLocation } from "../tools/weather.js";
 
 /** Injectable runtime so the routes are testable with in-memory stores. */
@@ -53,6 +54,10 @@ onboardingRouter.get("/onboarding/me", authenticate, async (req, res, next) => {
       rt().onboarding.getLatestTenantRequestByUser(userId),
       rt().onboarding.getLatestAssistRequestByUser(userId),
     ]);
+    const regionalTenants = await tenantsForRegion(
+      onboarding?.district ?? assistRequest?.district,
+      onboarding?.upazila ?? assistRequest?.upazila,
+    );
     res.json({
       role: user?.role ?? "user",
       onboarding: onboarding ?? null,
@@ -60,6 +65,7 @@ onboardingRouter.get("/onboarding/me", authenticate, async (req, res, next) => {
       missingFields: getOnboardingMissingFields(onboarding),
       tenantRequest: tenantRequest ?? null,
       assistRequest: assistRequest ?? null,
+      regionalTenants,
     });
   } catch (err) {
     next(err);
@@ -131,7 +137,10 @@ onboardingRouter.post("/onboarding/profile", authenticate, async (req, res, next
       filledBy: "self",
       ...readProfileFields(b),
     });
-    res.status(201).json(saved);
+    res.status(201).json({
+      ...saved,
+      regionalTenants: await tenantsForRegion(saved.district, saved.upazila),
+    });
   } catch (err) {
     next(err);
   }
@@ -153,7 +162,12 @@ onboardingRouter.post("/onboarding/assist-request", authenticate, async (req, re
       upazila: typeof b.upazila === "string" ? b.upazila : undefined,
       note: typeof b.note === "string" ? b.note : undefined,
     });
-    res.status(201).json(created);
+    const eligibleTenants = await tenantsForRegion(created.district, created.upazila);
+    res.status(201).json({
+      ...created,
+      eligibleTenants,
+      routingStatus: eligibleTenants.length ? "routed" : "waiting-for-regional-tenant",
+    });
   } catch (err) {
     next(err);
   }
@@ -228,21 +242,37 @@ onboardingRouter.post("/admin/users/:id/role", authenticate, requireRole("admin"
 
 // ---- Tenant -----------------------------------------------------------------
 
-/** Assist requests a tenant can fulfil (optionally filtered by district). */
-async function requireEffectiveTenant(req: unknown, res: { status(code: number): { json(body: unknown): void } }): Promise<boolean> {
+/** Resolve the authenticated operator's real tenant memberships and jurisdictions. */
+async function requireEffectiveTenants(
+  req: unknown,
+  res: { status(code: number): { json(body: unknown): void } },
+): Promise<TenantContextRecord[] | undefined> {
   const user = await rt().auth.findUserById(uid(req));
   if (user?.role !== "tenant" && user?.role !== "admin") {
     res.status(403).json({ error: "Your tenant request must be approved before you can access this dashboard" });
-    return false;
+    return undefined;
   }
-  return true;
+  const tenants = await getKbRuntime().tenantStore.getTenantsForUser(uid(req));
+  if (!tenants.length) {
+    res.status(403).json({ error: "No approved tenant jurisdiction is associated with this account" });
+    return undefined;
+  }
+  return tenants;
 }
 
 onboardingRouter.get("/tenant/assist-requests", authenticate, async (req, res, next) => {
   try {
-    if (!(await requireEffectiveTenant(req, res))) return;
-    const district = req.query.district ? String(req.query.district) : undefined;
-    res.json(await rt().onboarding.listAssistRequests({ district, status: "pending" }));
+    const tenants = await requireEffectiveTenants(req, res);
+    if (!tenants) return;
+    const district = req.query.district ? String(req.query.district).trim() : undefined;
+    if (district && !tenants.some((tenant) => tenantCoversRegion(tenant, district))) {
+      res.status(403).json({ error: `Your tenant does not serve ${district}` });
+      return;
+    }
+    const pending = await rt().onboarding.listAssistRequests({ status: "pending" });
+    res.json(pending.filter((assist) =>
+      (!district || sameRegion(assist.district, district))
+      && tenants.some((tenant) => tenantCoversRegion(tenant, assist.district, assist.upazila))));
   } catch (err) {
     next(err);
   }
@@ -251,26 +281,56 @@ onboardingRouter.get("/tenant/assist-requests", authenticate, async (req, res, n
 /** Fulfil an assist request by filling the farmer's profile on their behalf. */
 onboardingRouter.post("/tenant/assist-requests/:id/fulfill", authenticate, async (req, res, next) => {
   try {
-    if (!(await requireEffectiveTenant(req, res))) return;
+    const tenants = await requireEffectiveTenants(req, res);
+    if (!tenants) return;
     const assist = await rt().onboarding.getAssistRequest(String(req.params.id));
     if (!assist) {
       res.status(404).json({ error: "Assist request not found" });
       return;
     }
     const b = req.body as Record<string, unknown>;
-    const district = typeof b.district === "string" && b.district.trim() ? b.district.trim() : assist.district;
+    const eligibleTenants = tenants.filter((tenant) => tenantCoversRegion(tenant, assist.district, assist.upazila));
+    const requestedTenantSlug = typeof b.tenantSlug === "string" ? b.tenantSlug.trim() : undefined;
+    const selectedTenant = requestedTenantSlug
+      ? eligibleTenants.find((tenant) => tenant.slug === requestedTenantSlug)
+      : eligibleTenants[0];
+    if (!selectedTenant) {
+      res.status(403).json({ error: `This request belongs to tenants serving ${assist.district}` });
+      return;
+    }
+    const claimed = await rt().onboarding.claimAssistRequest(assist.id, selectedTenant.slug, uid(req));
+    if (!claimed) {
+      res.status(409).json({ error: "This request was already claimed or completed by another regional tenant" });
+      return;
+    }
     const saved = await rt().onboarding.upsertOnboarding({
       userId: assist.userId,
-      district,
       filledBy: "tenant",
       filledByUserId: uid(req),
       ...readProfileFields(b),
+      district: assist.district,
+      upazila: assist.upazila,
       fullName: (typeof b.fullName === "string" ? b.fullName : undefined) ?? assist.fullName,
       phone: (typeof b.phone === "string" ? b.phone : undefined) ?? assist.phone,
     });
     await rt().onboarding.fulfillAssistRequest(assist.id);
-    res.json({ ok: true, onboarding: saved });
+    res.json({ ok: true, tenantSlug: selectedTenant.slug, onboarding: saved });
   } catch (err) {
     next(err);
   }
 });
+
+async function tenantsForRegion(district?: string, upazila?: string): Promise<TenantRecord[]> {
+  if (!district?.trim()) return [];
+  return getKbRuntime().tenantStore.listTenantsForDistrict(district, upazila);
+}
+
+function tenantCoversRegion(tenant: TenantContextRecord, district: string, upazila?: string): boolean {
+  return tenant.jurisdictions.some((jurisdiction) =>
+    sameRegion(jurisdiction.district, district)
+    && (!jurisdiction.upazila || Boolean(upazila && sameRegion(jurisdiction.upazila, upazila))));
+}
+
+function sameRegion(left: string, right: string): boolean {
+  return left.trim().toLocaleLowerCase() === right.trim().toLocaleLowerCase();
+}

@@ -286,13 +286,13 @@ export class PrismaOnboardingStore implements OnboardingStore {
     return rows.map((r) => this.mapAssist(r));
   }
   async claimAssistRequest(id: string, tenantSlug: string, userId: string): Promise<AssistRequestRecord | undefined> {
-    const existing = await this.prisma.profileAssistRequest.findUnique({ where: { id } });
-    if (!existing || existing.status !== "pending") return undefined;
-    const r = await this.prisma.profileAssistRequest.update({
-      where: { id },
+    const claimed = await this.prisma.profileAssistRequest.updateMany({
+      where: { id, status: "pending" },
       data: { status: "claimed", claimedByTenantSlug: tenantSlug, claimedByUserId: userId },
     });
-    return this.mapAssist(r);
+    if (claimed.count !== 1) return undefined;
+    const row = await this.prisma.profileAssistRequest.findUnique({ where: { id } });
+    return row ? this.mapAssist(row) : undefined;
   }
   async fulfillAssistRequest(id: string): Promise<AssistRequestRecord | undefined> {
     try {

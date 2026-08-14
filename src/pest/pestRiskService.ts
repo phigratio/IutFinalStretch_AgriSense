@@ -6,6 +6,11 @@ import { deliverPendingAlerts } from "../notifications/smsDispatcher.js";
 import { getWeatherForecastForLocation, mockWeatherForecast } from "../agrisense/weatherTool.js";
 import type { IntakeTraceEvent, IntakeProfile } from "../agent/intakeSchema.js";
 import type { WeatherForecast } from "../agrisense/types.js";
+import type { GroundedPlanningPolicy, RetrievedEvidence } from "../agrisense/types.js";
+import { knowledgeAnswerer, type KnowledgeAnswerer } from "../agrisense/knowledgeGraph.js";
+import { getDefaultGroundedPolicyExtractor, type GroundedPolicyExtractor } from "../agrisense/groundedPolicy.js";
+import { resolveKnowledgeTenants } from "../kb/resolveKnowledgeTenant.js";
+import { normalizeLanguage, type SupportedLanguage } from "../language/localization.js";
 import {
   assessPestDiseaseRisk,
   resolvePestCropId,
@@ -32,6 +37,9 @@ export interface PestRiskAssessInput {
   farmId?: string;
   sessionId?: string;
   planId?: string;
+  userId?: string;
+  tenantId?: string;
+  preferredLanguage?: SupportedLanguage | string;
   save?: boolean;
   createAlerts?: boolean;
 }
@@ -78,6 +86,8 @@ export interface PestRiskAssessResult {
   alertsCreated: number;
   savedAssessmentId?: string;
   context: PestContext;
+  retrievedEvidence: RetrievedEvidence[];
+  groundedPolicy: GroundedPlanningPolicy;
 }
 
 export interface PestRiskStore {
@@ -322,6 +332,8 @@ export class PestRiskService {
   constructor(
     private readonly store: PestRiskStore = getDefaultPestRiskStore(),
     private readonly weatherProvider: PestWeatherProvider = new OpenMeteoPestWeatherProvider(),
+    private readonly knowledgeQa: KnowledgeAnswerer = knowledgeAnswerer,
+    private readonly policyExtractor: GroundedPolicyExtractor = getDefaultGroundedPolicyExtractor(),
   ) {}
 
   async assess(input: PestRiskAssessInput): Promise<PestRiskAssessResult> {
@@ -352,13 +364,75 @@ export class PestRiskService {
       ));
     }
 
+    const tenantIds = await resolveKnowledgeTenants({
+      tenantId: input.tenantId,
+      userId: input.userId,
+      locationText,
+    });
+    const knowledgeStarted = Date.now();
+    const knowledge = await this.knowledgeQa.answer({
+      question: `${cropId} ${growthStage} pest disease prevention treatment risk ${locationText}`,
+      tenantIds,
+      cropId,
+      limit: 8,
+      purpose: "evidence",
+      language: normalizeLanguage(input.preferredLanguage) ?? "en",
+      sessionId: context.sessionId ?? input.sessionId,
+      userId: input.userId ?? context.farmerId,
+    });
+    for (const step of knowledge.steps) {
+      trace.push(traceEvent(
+        `langgraph.${step.node}`,
+        step.input,
+        step.output,
+        step.latencyMs,
+        step.status,
+        step.errorMessage,
+      ));
+    }
+    const retrievedEvidence = uniqueEvidence(knowledge.evidence);
+    trace.push(traceEvent("rag.retrieve", {
+      tenantIds,
+      cropId,
+      growthStage,
+    }, {
+      count: retrievedEvidence.length,
+      sourceLayer: knowledge.sourceLayer,
+      evidenceIds: retrievedEvidence.map((item) => item.id),
+    }, Date.now() - knowledgeStarted));
+
+    const policyStarted = Date.now();
+    const groundedPolicy = await this.policyExtractor.extract({
+      evidence: retrievedEvidence,
+      sourceLayer: knowledge.sourceLayer,
+      crops: [cropId],
+      district: locationText,
+      season: context.targetSeason,
+      growthStage,
+      purpose: "pest-risk",
+      sessionId: context.sessionId ?? input.sessionId,
+      userId: input.userId ?? context.farmerId,
+    });
+    trace.push(traceEvent("policy.extract", {
+      sourceLayer: knowledge.sourceLayer,
+      evidenceIds: retrievedEvidence.map((item) => item.id),
+    }, {
+      status: groundedPolicy.status,
+      pestRules: groundedPolicy.pest.length,
+    }, Date.now() - policyStarted, groundedPolicy.status === "extraction-failed" ? "error" : "success",
+    groundedPolicy.status === "extraction-failed" ? "Evidence policy extraction failed; deterministic pest rules retained." : undefined));
+    trace.push(traceEvent("policy.validate", { cropId, growthStage }, {
+      acceptedEvidenceIds: groundedPolicy.acceptedEvidenceIds,
+      rejected: groundedPolicy.rejected,
+    }, 0));
+
     const assessment = assessPestDiseaseRisk({
       cropId,
       growthStage,
       daysAfterSowing: input.daysAfterSowing ?? daysSince(context.sowDate),
       areaAcres,
       weather,
-    });
+    }, groundedPolicy);
     trace.push(traceEvent("pest.rule.evaluate", {
       cropId,
       growthStage,
@@ -409,6 +483,8 @@ export class PestRiskService {
       alertsCreated,
       savedAssessmentId,
       context,
+      retrievedEvidence,
+      groundedPolicy,
     };
   }
 
@@ -559,6 +635,15 @@ function toNumber(value: string | undefined | null): number | undefined {
 function stripUndefined(input: PestRiskAssessInput): PestContext {
   const profile = input as Partial<IntakeProfile> & PestContext;
   return Object.fromEntries(Object.entries(profile).filter(([, value]) => value !== undefined)) as PestContext;
+}
+
+function uniqueEvidence(items: RetrievedEvidence[]): RetrievedEvidence[] {
+  const seen = new Set<string>();
+  return items.filter((item) => {
+    if (seen.has(item.id)) return false;
+    seen.add(item.id);
+    return true;
+  });
 }
 
 let defaultPestRiskStore: PestRiskStore | undefined;

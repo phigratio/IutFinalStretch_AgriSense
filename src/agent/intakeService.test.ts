@@ -45,7 +45,7 @@ describe("IntakeService", () => {
     ]);
     expect(result.reply).toContain("where the land is");
     expect(result.trace.map((event) => event.toolName)).toEqual([
-      "memory.search",
+      "profile.load",
       "language.detect",
       "extract_intake_profile",
       "profile.merge",
@@ -142,6 +142,42 @@ describe("IntakeService", () => {
       budgetBdt: 40000,
       targetSeason: "Boro",
     });
+  });
+
+  it("does not reuse another authenticated farmer's stale session", async () => {
+    const store = new InMemoryIntakeStore();
+    const service = new IntakeService(
+      store,
+      new QueueExtractor([
+        {
+          locationText: "Bogura",
+          sizeAcres: 2,
+          soilType: "loam",
+          waterAvailability: "tubewell",
+          budgetBdt: 20000,
+          targetSeason: "Rabi",
+        },
+        {},
+      ]),
+    );
+
+    const firstFarmer = await service.handleTurn({
+      userId: "user-a",
+      message: "Save my Bogura farm",
+    });
+    const secondFarmer = await service.handleTurn({
+      userId: "user-b",
+      sessionId: firstFarmer.sessionId,
+      farmerId: firstFarmer.farmerId,
+      farmId: firstFarmer.farmId,
+      message: "Show my farm",
+    });
+
+    expect(secondFarmer.sessionId).not.toBe(firstFarmer.sessionId);
+    expect(secondFarmer.farmerId).not.toBe(firstFarmer.farmerId);
+    expect(secondFarmer.farmId).not.toBe(firstFarmer.farmId);
+    expect(secondFarmer.profile.locationText).toBeUndefined();
+    expect(secondFarmer.missingFields).toContain("location");
   });
 
   it("extracts Banglish farmer details and asks only for the farm size still missing", async () => {

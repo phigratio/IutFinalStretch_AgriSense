@@ -4,6 +4,30 @@ import { describe, expect, it } from "vitest";
 import { createPestRiskRouter } from "./pestRisk.js";
 import { InMemoryPestRiskStore, PestRiskService, type PestWeatherProvider } from "../pest/pestRiskService.js";
 import type { WeatherForecast } from "../agrisense/types.js";
+import type { KnowledgeAnswerer } from "../agrisense/knowledgeGraph.js";
+
+const knowledgeQa: KnowledgeAnswerer = {
+  answer: async () => ({
+    answered: true,
+    message: "Retrieved verified pest guidance",
+    evidence: [{
+      id: "kb:pest-test",
+      source: "rag",
+      title: "Verified pest guidance",
+      content: "Scout crops and contact local extension before pesticide use.",
+      citation: "DAE test guidance",
+    }],
+    hits: [],
+    sourceLayer: "global",
+    steps: [{
+      node: "global.retrieve",
+      status: "success",
+      latencyMs: 1,
+      input: {},
+      output: { hitCount: 1 },
+    }],
+  }),
+};
 
 class MockWeatherProvider implements PestWeatherProvider {
   async get(locationText: string): Promise<WeatherForecast> {
@@ -27,7 +51,7 @@ class MockWeatherProvider implements PestWeatherProvider {
 function makeApp(store = new InMemoryPestRiskStore()) {
   const app = express();
   app.use(express.json());
-  app.use("/api/pest-risk", createPestRiskRouter(new PestRiskService(store, new MockWeatherProvider())));
+  app.use("/api/pest-risk", createPestRiskRouter(new PestRiskService(store, new MockWeatherProvider(), knowledgeQa)));
   return { app, store };
 }
 
@@ -49,7 +73,15 @@ describe("/api/pest-risk", () => {
     expect(res.body.assessment.highestSeverity).toBe("high");
     expect(res.body.assessment.risks[0].prevention.estimatedCostBdt).toBeGreaterThan(0);
     expect(res.body.trace.map((event: { toolName: string }) => event.toolName)).toEqual(
-      expect.arrayContaining(["pest.weather.fetch", "pest.rule.evaluate", "pest.assessment.save"]),
+      expect.arrayContaining([
+        "pest.weather.fetch",
+        "langgraph.global.retrieve",
+        "rag.retrieve",
+        "policy.extract",
+        "policy.validate",
+        "pest.rule.evaluate",
+        "pest.assessment.save",
+      ]),
     );
     expect(store.assessments).toHaveLength(1);
     expect(store.alerts.length).toBeGreaterThan(0);

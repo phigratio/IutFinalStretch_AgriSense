@@ -39,10 +39,13 @@ export interface TenantStore {
   updateTenant(slug: string, input: Partial<Pick<CreateTenantInput, "name" | "kind">>): Promise<TenantRecord | undefined>;
   deleteTenant(slug: string): Promise<boolean>;
   addJurisdiction(tenantId: string, district: string, upazila?: string): Promise<void>;
-  /** District → tenant id (slug), or HUB when no tenant claims it. Upazila match wins over district. */
+  /** All tenants eligible to serve a farmer in this region. */
+  listTenantsForDistrict(district: string, upazila?: string): Promise<TenantRecord[]>;
+  /** District → one deterministic tenant id (slug), or HUB when no tenant claims it. */
   resolveTenantIdForDistrict(district: string, upazila?: string): Promise<string>;
   addMember(tenantId: string, userId: string, role: TenantRole): Promise<void>;
   getMemberRole(tenantId: string, userId: string): Promise<TenantRole | undefined>;
+  getTenantsForUser(userId: string): Promise<TenantContextRecord[]>;
   getTenantForUser(userId: string): Promise<TenantContextRecord | undefined>;
 }
 
@@ -130,16 +133,24 @@ export class InMemoryTenantStore implements TenantStore {
   }
 
   async resolveTenantIdForDistrict(district: string, upazila?: string): Promise<string> {
-    if (upazila) {
-      const u = this.jurisdictions.find(
-        (j) => j.upazila && norm(j.district) === norm(district) && norm(j.upazila) === norm(upazila),
-      );
-      if (u) return u.tenantId;
-    }
-    const d = this.jurisdictions.find(
-      (j) => !j.upazila && norm(j.district) === norm(district),
-    );
-    return d ? d.tenantId : HUB;
+    return (await this.listTenantsForDistrict(district, upazila))[0]?.slug ?? HUB;
+  }
+
+  async listTenantsForDistrict(district: string, upazila?: string): Promise<TenantRecord[]> {
+    const matches = this.jurisdictions
+      .filter((jurisdiction) => norm(jurisdiction.district) === norm(district))
+      .filter((jurisdiction) => !jurisdiction.upazila || Boolean(upazila && norm(jurisdiction.upazila) === norm(upazila!)))
+      .sort((left, right) =>
+        Number(Boolean(right.upazila)) - Number(Boolean(left.upazila))
+        || (this.tenantByReference(left.tenantId)?.slug ?? left.tenantId)
+          .localeCompare(this.tenantByReference(right.tenantId)?.slug ?? right.tenantId));
+    const seen = new Set<string>();
+    return matches.flatMap((jurisdiction) => {
+      const tenant = this.tenantByReference(jurisdiction.tenantId);
+      if (!tenant || seen.has(tenant.slug)) return [];
+      seen.add(tenant.slug);
+      return [tenant];
+    });
   }
 
   async addMember(tenantId: string, userId: string, role: TenantRole): Promise<void> {
@@ -151,20 +162,29 @@ export class InMemoryTenantStore implements TenantStore {
   }
 
   async getTenantForUser(userId: string): Promise<TenantContextRecord | undefined> {
+    return (await this.getTenantsForUser(userId))[0];
+  }
+
+  async getTenantsForUser(userId: string): Promise<TenantContextRecord[]> {
+    const contexts: TenantContextRecord[] = [];
     for (const [key, role] of this.members) {
       const [tenantId, memberId] = key.split(":");
       if (memberId !== userId) continue;
-      const tenant = this.tenants.get(tenantId);
+      const tenant = this.tenantByReference(tenantId!);
       if (!tenant) continue;
-      return {
+      contexts.push({
         ...tenant,
         role,
         jurisdictions: this.jurisdictions
-          .filter((item) => item.tenantId === tenantId)
+          .filter((item) => this.tenantByReference(item.tenantId)?.slug === tenant.slug)
           .map(({ district, upazila }) => ({ district, upazila })),
-      };
+      });
     }
-    return undefined;
+    return contexts.sort((left, right) => left.slug.localeCompare(right.slug));
+  }
+
+  private tenantByReference(reference: string): TenantRecord | undefined {
+    return this.tenants.get(reference) ?? [...this.tenants.values()].find((tenant) => tenant.id === reference);
   }
 
   reset(): void {
