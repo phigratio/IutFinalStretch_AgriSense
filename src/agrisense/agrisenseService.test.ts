@@ -6,6 +6,7 @@ import { type IntakeProfile, type IntakeProfilePatch } from "../agent/intakeSche
 import { AgriSenseService, type WeatherProvider } from "./agrisenseService.js";
 import { InMemoryAgriSenseStore } from "./agrisenseStore.js";
 import { SeededKnowledgeRetriever } from "./knowledgeRetriever.js";
+import type { KnowledgeAnswerer } from "./knowledgeGraph.js";
 import { InMemoryMemoryOutcomeService, type MemoryOutcome } from "./memoryOutcomeService.js";
 import { mockWeatherForecast } from "./weatherTool.js";
 
@@ -23,13 +24,14 @@ class MockWeatherProvider implements WeatherProvider {
   }
 }
 
-function buildService(patches: IntakeProfilePatch[], outcomes: MemoryOutcome[] = []) {
+function buildService(patches: IntakeProfilePatch[], outcomes: MemoryOutcome[] = [], knowledgeQa?: KnowledgeAnswerer) {
   return new AgriSenseService(
     new IntakeService(new InMemoryIntakeStore(), new QueueExtractor(patches)),
     new InMemoryAgriSenseStore(),
     new MockWeatherProvider(),
     new SeededKnowledgeRetriever(),
     new InMemoryMemoryOutcomeService(outcomes),
+    knowledgeQa,
   );
 }
 
@@ -238,5 +240,57 @@ describe("AgriSenseService", () => {
     expect(result.seasonPlan).toBeUndefined();
     expect(result.missingFields).toEqual(["location", "farmSize", "soilType", "waterAvailability", "budget", "targetSeason"]);
     expect(result.trace.map((event) => event.toolName)).not.toContain("memory.apply");
+  });
+
+  it("routes a Bengali disease question through LangGraph despite full/replan UI flags", async () => {
+    let routedLanguage: string | undefined;
+    const knowledgeQa: KnowledgeAnswerer = {
+      answer: async (input) => {
+        routedLanguage = input.language;
+        return {
+          answered: true,
+          message: "Grounded local answer",
+          evidence: [],
+          hits: [],
+          sourceLayer: "tenant",
+          steps: [{
+            node: "tenant.retrieve",
+            status: "success",
+            latencyMs: 1,
+            input: { tenantId: "dist-gazipur" },
+            output: { hitCount: 1 },
+          }],
+        };
+      },
+    };
+    const service = buildService([{}], [{
+      id: "bad-old-outcome",
+      farmerId: "farmer-1",
+      kind: "farm_fact",
+      title: "Old memory",
+      summary: "Should not be loaded",
+      valueJson: { locationText: "Wrong district" },
+      score: 99,
+      sourceTraceIds: [],
+      createdAt: "2026-08-01T00:00:00.000Z",
+      updatedAt: "2026-08-01T00:00:00.000Z",
+    }], knowledgeQa);
+
+    const result = await service.handleMessage({
+      message: "আলুর পাতায় কালচে দাগ দেখা দিলে কী করব",
+      tenantId: "dist-gazipur",
+      farmerId: "farmer-1",
+      preferredLanguage: "en",
+      workflowStage: "full",
+      triggerReason: "user_requested_replan",
+      useMemory: true,
+    });
+
+    expect(result.answerOnly).toBe(true);
+    expect(result.assistantMessage).toBe("Grounded local answer");
+    expect(result.rememberedOutcomes).toEqual([]);
+    expect(routedLanguage).toBe("bn");
+    expect(result.trace.map((event) => event.toolName)).toContain("langgraph.tenant.retrieve");
+    expect(result.trace.map((event) => event.toolName)).not.toContain("memory.search");
   });
 });

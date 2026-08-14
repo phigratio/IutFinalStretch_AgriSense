@@ -69,7 +69,7 @@ export interface FinancialProjection {
 
 export interface RetrievedEvidence {
   id: string;
-  source: "seeded-baseline" | "mem0" | "rag";
+  source: "seeded-baseline" | "mem0" | "rag" | "government-web";
   title: string;
   content: string;
   citation?: string;

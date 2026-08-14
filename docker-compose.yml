@@ -13,12 +13,18 @@ services:
     environment:
       NODE_ENV: ${NODE_ENV:-development}
       PORT: 3000
-      DATABASE_URL: postgresql://${POSTGRES_USER:-iut_ict_fest}:${POSTGRES_PASSWORD:-iut_ict_fest}@postgres:5432/${POSTGRES_DB:-iut_ict_fest}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-iut_ict_fest}:${POSTGRES_PASSWORD:-iut_ict_fest}@agrisense-postgres:5432/${POSTGRES_DB:-iut_ict_fest}
       AUTH_TOKEN_SECRET: ${AUTH_TOKEN_SECRET:-local-docker-auth-token-secret-change-me-32chars}
       AUTH_TOKEN_TTL_SECONDS: ${AUTH_TOKEN_TTL_SECONDS:-3600}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-}
       OPENAI_CHAT_MODEL: ${OPENAI_CHAT_MODEL:-gpt-4o}
+      GOV_WEB_SEARCH_MODEL: ${GOV_WEB_SEARCH_MODEL:-gpt-4.1-mini}
+      GOV_WEB_ALLOWED_DOMAINS: ${GOV_WEB_ALLOWED_DOMAINS:-moa.gov.bd,dae.gov.bd,ais.gov.bd,barc.gov.bd,brri.gov.bd,bari.gov.bd,bina.gov.bd,badc.gov.bd,dam.gov.bd}
+      LANGFUSE_PUBLIC_KEY: ${LANGFUSE_PUBLIC_KEY:-}
+      LANGFUSE_SECRET_KEY: ${LANGFUSE_SECRET_KEY:-}
+      LANGFUSE_BASE_URL: ${LANGFUSE_BASE_URL:-http://langfuse-web:3000}
+      LANGFUSE_TRACING_ENVIRONMENT: ${LANGFUSE_TRACING_ENVIRONMENT:-development}
       HF_TOKEN: ${HF_TOKEN:-}
       SPEECHMATIC_API_KEY: ${SPEECHMATIC_API_KEY:-}
       SPEECHMATIC_URL: ${SPEECHMATIC_URL:-https://asr.api.speechmatics.com/v2}
@@ -55,6 +61,7 @@ services:
       retries: 12
     networks:
       - observability
+      - langfuse
 
   frontend:
     build:
@@ -89,7 +96,9 @@ services:
       timeout: 5s
       retries: 10
     networks:
-      - observability
+      observability:
+        aliases:
+          - agrisense-postgres
 
   mem0-api:
     build:
@@ -326,6 +335,9 @@ services:
 networks:
   observability:
     name: observability
+  langfuse:
+    external: true
+    name: ${LANGFUSE_DOCKER_NETWORK:-langfuse_default}
 
 volumes:
   tempo-data:

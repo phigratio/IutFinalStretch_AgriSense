@@ -12,6 +12,12 @@ export const config = {
   openaiApiKey: process.env.OPENAI_API_KEY,
   openaiChatModel: process.env.OPENAI_CHAT_MODEL ?? "gpt-4o",
   openaiIntakeModel: process.env.OPENAI_INTAKE_MODEL ?? "gpt-4.1-mini",
+  governmentWebSearchModel: process.env.GOV_WEB_SEARCH_MODEL ?? "gpt-4.1-mini",
+  governmentWebAllowedDomains: (process.env.GOV_WEB_ALLOWED_DOMAINS ??
+    "moa.gov.bd,dae.gov.bd,ais.gov.bd,barc.gov.bd,brri.gov.bd,bari.gov.bd,bina.gov.bd,badc.gov.bd,dam.gov.bd")
+    .split(",")
+    .map((domain) => domain.trim().toLowerCase())
+    .filter(Boolean),
   openaiSttModel: process.env.OPENAI_STT_MODEL ?? "whisper-1",
   // Leaf disease detection (Tier-2 T2-4). Primary = a HuggingFace image classifier;
   // fallback = OpenAI vision (openaiVisionModel) when the classifier is unsure or

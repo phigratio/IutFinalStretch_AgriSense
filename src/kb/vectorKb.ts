@@ -142,45 +142,10 @@ export interface SearchKbOptions {
   includeUnverified?: boolean;
 }
 
-/**
- * Two-search-merge retrieval: hub + tenant, tenant-boosted, deduped/overridden by docKey.
- * Returns cited hits. Never throws on a mem0 error for one side — degrades to the other.
- */
-export async function searchKB(
-  query: string,
-  opts: SearchKbOptions = {},
-  client: Mem0Like = mem0Client,
-): Promise<KbHit[]> {
-  const limit = opts.limit ?? 5;
-  const cropFilter = opts.cropId ? { cropId: opts.cropId } : {};
+type SearchScope = "hub" | "tenant";
 
-  const runSearch = async (userId: string, filters: Record<string, unknown>, boost: number) => {
-    try {
-      const raw = await client.search({ query, userId, agentId: config.mem0KbAgentId, limit, filters });
-      return toRawHits(raw).map((h) => ({ ...h, score: h.score + boost }));
-    } catch {
-      return [];
-    }
-  };
-
-  const hub = await runSearch(hubUserId(), { scope: "hub", ...cropFilter }, 0);
-  const tenant =
-    opts.tenantId && opts.tenantId !== HUB
-      ? await runSearch(tenantUserId(opts.tenantId), { scope: "tenant", tenantId: opts.tenantId, ...cropFilter }, TENANT_BOOST)
-      : [];
-
-  // docKey override: a tenant chunk with the same docKey replaces the hub one.
-  const tenantDocKeys = new Set(tenant.map((h) => h.metadata.docKey).filter(Boolean));
-  const merged = [
-    ...tenant,
-    ...hub.filter((h) => !h.metadata.docKey || !tenantDocKeys.has(h.metadata.docKey)),
-  ]
-    .filter((h) => h.metadata.dataOrigin !== "mock")
-    .filter((h) => opts.includeUnverified || h.metadata.verificationStatus === "verified" || h.metadata.verificationStatus === "cross_checked")
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit);
-
-  return merged.map((h) => ({
+function mapHit(h: { text: string; score: number; metadata: KbChunkMeta }): KbHit {
+  return {
     // Strip any HTML-comment metadata header so callers see clean prose, even for
     // chunks ingested before chunkDoc learned to remove it.
     text: h.text.replace(/<!--[\s\S]*?-->/g, "").trim(),
@@ -196,5 +161,86 @@ export async function searchKB(
     page: h.metadata.page,
     citation: citationOf(h.metadata),
     verificationStatus: h.metadata.verificationStatus,
-  }));
+  };
+}
+
+async function searchScope(
+  query: string,
+  scope: SearchScope,
+  opts: SearchKbOptions,
+  client: Mem0Like,
+  boost = 0,
+): Promise<KbHit[]> {
+  const limit = opts.limit ?? 5;
+  if (scope === "tenant" && (!opts.tenantId || opts.tenantId === HUB)) return [];
+
+  const filters: Record<string, unknown> = {
+    scope,
+    ...(scope === "tenant" ? { tenantId: opts.tenantId } : {}),
+    ...(opts.cropId ? { cropId: opts.cropId } : {}),
+  };
+  const userId = scope === "hub" ? hubUserId() : tenantUserId(opts.tenantId!);
+
+  try {
+    const raw = await client.search({ query, userId, agentId: config.mem0KbAgentId, limit, filters });
+    return toRawHits(raw)
+      .map((hit) => ({ ...hit, score: hit.score + boost }))
+      .filter((hit) => hit.metadata.scope === scope)
+      .filter((hit) => scope === "hub" || hit.metadata.tenantId === opts.tenantId)
+      .filter((hit) => hit.metadata.dataOrigin !== "mock")
+      .filter((hit) =>
+        opts.includeUnverified ||
+        hit.metadata.verificationStatus === "verified" ||
+        hit.metadata.verificationStatus === "cross_checked")
+      .sort((a, b) => b.score - a.score)
+      .slice(0, limit)
+      .map(mapHit);
+  } catch {
+    return [];
+  }
+}
+
+/** Search only the farmer's associated tenant namespace. No hub results are mixed in. */
+export async function searchTenantKB(
+  query: string,
+  opts: SearchKbOptions & { tenantId: string },
+  client: Mem0Like = mem0Client,
+): Promise<KbHit[]> {
+  return searchScope(query, "tenant", opts, client);
+}
+
+/** Search only the shared national/hub namespace. */
+export async function searchGlobalKB(
+  query: string,
+  opts: Omit<SearchKbOptions, "tenantId"> = {},
+  client: Mem0Like = mem0Client,
+): Promise<KbHit[]> {
+  return searchScope(query, "hub", opts, client);
+}
+
+/**
+ * Two-search-merge retrieval: hub + tenant, tenant-boosted, deduped/overridden by docKey.
+ * Returns cited hits. Never throws on a mem0 error for one side — degrades to the other.
+ */
+export async function searchKB(
+  query: string,
+  opts: SearchKbOptions = {},
+  client: Mem0Like = mem0Client,
+): Promise<KbHit[]> {
+  const limit = opts.limit ?? 5;
+  const hub = await searchScope(query, "hub", { ...opts, limit }, client);
+  const tenant =
+    opts.tenantId && opts.tenantId !== HUB
+      ? await searchScope(query, "tenant", { ...opts, limit, tenantId: opts.tenantId }, client, TENANT_BOOST)
+      : [];
+
+  // docKey override: a tenant chunk with the same docKey replaces the hub one.
+  const tenantDocKeys = new Set(tenant.map((h) => h.docKey).filter(Boolean));
+  const merged = [
+    ...tenant,
+    ...hub.filter((h) => !h.docKey || !tenantDocKeys.has(h.docKey)),
+  ]
+    .sort((a, b) => b.score - a.score)
+    .slice(0, limit);
+  return merged;
 }

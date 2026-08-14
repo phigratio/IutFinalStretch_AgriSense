@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { addChunk, searchKB, type Mem0Like, type KbChunkMeta } from "./vectorKb.js";
+import { addChunk, searchGlobalKB, searchKB, searchTenantKB, type Mem0Like, type KbChunkMeta } from "./vectorKb.js";
 import { InMemoryKbDocumentStore } from "./documentStore.js";
 
 const chunk = (m: Partial<KbChunkMeta>, text: string, score: number) => ({
@@ -117,5 +117,35 @@ describe("searchKB two-search merge (§5.2)", () => {
     const [hit] = await searchKB("urea", {}, client);
     expect(hit.imageUrl).toBe("https://res.cloudinary.com/x/pic.jpg");
     expect(hit.sourceUrl).toBe("https://barc.gov.bd/frg");
+  });
+});
+
+describe("sequential orchestration scopes", () => {
+  it("tenant-only retrieval cannot leak hub results", async () => {
+    const client = fakeMem0(
+      [chunk({ scope: "hub", docKey: "hub" }, "hub result", 0.9)],
+      [chunk({ scope: "tenant", tenantId: "dist-kushtia", docKey: "local" }, "local result", 0.8)],
+    );
+    const hits = await searchTenantKB("q", { tenantId: "dist-kushtia" }, client);
+    expect(hits.map((item) => item.text)).toEqual(["local result"]);
+  });
+
+  it("global-only retrieval cannot leak tenant results", async () => {
+    const client = fakeMem0(
+      [chunk({ scope: "hub", docKey: "hub" }, "hub result", 0.9)],
+      [chunk({ scope: "tenant", tenantId: "dist-kushtia", docKey: "local" }, "local result", 0.8)],
+    );
+    const hits = await searchGlobalKB("q", {}, client);
+    expect(hits.map((item) => item.text)).toEqual(["hub result"]);
+  });
+
+  it("rejects a mismatched tenant returned by the vector provider", async () => {
+    const wrongTenant = chunk(
+      { scope: "tenant", tenantId: "dist-dhaka", docKey: "wrong-local" },
+      "wrong tenant result",
+      0.99,
+    );
+    const hits = await searchTenantKB("q", { tenantId: "dist-kushtia" }, fakeMem0([], [wrongTenant]));
+    expect(hits).toEqual([]);
   });
 });

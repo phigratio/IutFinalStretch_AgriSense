@@ -5,6 +5,15 @@
 import { Router, type Request, type Response } from "express";
 import { agriSenseService, AgriSenseService } from "../agrisense/agrisenseService.js";
 import { agriSenseWorkspaceService, AgriSenseWorkspaceService } from "../agrisense/workspaceService.js";
+import { verifyAuthToken } from "../auth/tokens.js";
+
+function userIdFor(req: Request): string | undefined {
+  const authorization = req.get("authorization");
+  if (authorization?.startsWith("Bearer ")) {
+    return verifyAuthToken(authorization.slice("Bearer ".length))?.sub;
+  }
+  return typeof req.body?.userId === "string" ? req.body.userId : undefined;
+}
 
 export function createAgriSenseRouter(
   service: AgriSenseService = agriSenseService,
@@ -17,7 +26,7 @@ export function createAgriSenseRouter(
       res.status(201).json(
         await service.startSession({
           sessionId: req.body.sessionId,
-          userId: req.body.userId,
+          userId: userIdFor(req),
           tenantId: req.body.tenantId,
           farmerId: req.body.farmerId,
           farmId: req.body.farmId,
@@ -45,7 +54,7 @@ export function createAgriSenseRouter(
         await service.handleMessage({
           message: req.body.message,
           sessionId: req.body.sessionId,
-          userId: req.body.userId,
+          userId: userIdFor(req),
           tenantId: req.body.tenantId,
           farmerId: req.body.farmerId,
           farmId: req.body.farmId,
@@ -73,7 +82,7 @@ export function createAgriSenseRouter(
         await service.handleMessage({
           message: req.body.message ?? "recalculate season plan",
           sessionId: req.body.sessionId,
-          userId: req.body.userId,
+          userId: userIdFor(req),
           tenantId: req.body.tenantId,
           farmerId: req.body.farmerId,
           farmId: req.body.farmId,
@@ -100,7 +109,7 @@ export function createAgriSenseRouter(
       res.json(
         await service.simulateScenario({
           sessionId: req.body.sessionId,
-          userId: req.body.userId,
+          userId: userIdFor(req),
           tenantId: req.body.tenantId,
           farmerId: req.body.farmerId,
           farmId: req.body.farmId,

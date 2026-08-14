@@ -8,7 +8,9 @@ import { resourceFromAttributes } from "@opentelemetry/resources";
 import { BatchLogRecordProcessor } from "@opentelemetry/sdk-logs";
 import { PeriodicExportingMetricReader } from "@opentelemetry/sdk-metrics";
 import { NodeSDK } from "@opentelemetry/sdk-node";
+import { BatchSpanProcessor, type SpanProcessor } from "@opentelemetry/sdk-trace-base";
 import { ATTR_SERVICE_NAME } from "@opentelemetry/semantic-conventions";
+import { LangfuseSpanProcessor } from "@langfuse/otel";
 
 const serviceName = process.env.OTEL_SERVICE_NAME ?? "iut-ict-fest-backend";
 const otlpEndpoint =
@@ -18,13 +20,24 @@ if (process.env.OTEL_LOG_LEVEL) {
   diag.setLogger(new DiagConsoleLogger(), DiagLogLevel.INFO);
 }
 
+const spanProcessors: SpanProcessor[] = [
+  new BatchSpanProcessor(new OTLPTraceExporter({ url: otlpEndpoint })),
+];
+
+if (process.env.LANGFUSE_PUBLIC_KEY && process.env.LANGFUSE_SECRET_KEY) {
+  spanProcessors.push(new LangfuseSpanProcessor({
+    publicKey: process.env.LANGFUSE_PUBLIC_KEY,
+    secretKey: process.env.LANGFUSE_SECRET_KEY,
+    baseUrl: process.env.LANGFUSE_BASE_URL || undefined,
+    environment: process.env.LANGFUSE_TRACING_ENVIRONMENT ?? process.env.NODE_ENV ?? "development",
+  }));
+}
+
 export const telemetrySdk = new NodeSDK({
   resource: resourceFromAttributes({
     [ATTR_SERVICE_NAME]: serviceName,
   }),
-  traceExporter: new OTLPTraceExporter({
-    url: otlpEndpoint,
-  }),
+  spanProcessors,
   metricReaders: [
     new PeriodicExportingMetricReader({
       exporter: new OTLPMetricExporter({

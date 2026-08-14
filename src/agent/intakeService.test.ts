@@ -13,6 +13,21 @@ class QueueExtractor implements IntakeExtractor {
 }
 
 describe("IntakeService", () => {
+  it("loads factual-Q&A identity without extracting or touching conversation memory", async () => {
+    const store = new InMemoryIntakeStore();
+    const service = new IntakeService(store, new QueueExtractor([{ locationText: "Should not be applied" }]));
+
+    const result = await service.loadForKnowledgeQuestion({
+      message: "When is boro rice harvested?",
+      farmerId: "farmer-1",
+      farmId: "farm-1",
+    });
+
+    expect(result.profile.locationText).toBeUndefined();
+    expect(result.trace.map((event) => event.toolName)).toEqual(["profile.load"]);
+    expect(result.trace.map((event) => event.toolName)).not.toContain("mem0.memory.add");
+  });
+
   it("asks for all required fields from a vague opener", async () => {
     const store = new InMemoryIntakeStore();
     const service = new IntakeService(store, new QueueExtractor([{}]));

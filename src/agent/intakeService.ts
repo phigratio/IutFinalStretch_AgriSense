@@ -16,6 +16,43 @@ export class IntakeService {
     private readonly memory: ConversationMemory = getDefaultConversationMemory(),
   ) {}
 
+  /**
+   * Load/create only the session identity needed by factual Q&A. This intentionally
+   * performs no extraction, profile merge, or conversation-memory read/write.
+   */
+  async loadForKnowledgeQuestion(request: IntakeRequest): Promise<IntakeTurnResult> {
+    if (!request.message?.trim()) throw new Error("message is required");
+    const trace: IntakeTraceEvent[] = [];
+    const profile = await this.store.loadOrCreate({
+      sessionId: request.sessionId,
+      userId: request.userId,
+      farmerId: request.farmerId,
+      farmId: request.farmId,
+      bdappsMobile: request.bdappsMobile,
+      channel: request.channel,
+      preferredLanguage: request.preferredLanguage,
+    });
+    const missingFields = requiredFieldGaps(profile);
+    await this.trace(profile.sessionId!, trace, {
+      kind: "tool",
+      toolName: "profile.load",
+      parameters: { sessionId: profile.sessionId, farmerId: profile.farmerId, farmId: profile.farmId },
+      rawResponse: { profile, missingFields },
+      status: "success",
+      latencyMs: 0,
+    });
+    return {
+      sessionId: profile.sessionId!,
+      farmerId: profile.farmerId!,
+      farmId: profile.farmId!,
+      profile,
+      missingFields,
+      intakeComplete: missingFields.length === 0,
+      reply: "",
+      trace,
+    };
+  }
+
   async handleTurn(request: IntakeRequest): Promise<IntakeTurnResult> {
     if (!request.message?.trim()) {
       throw new Error("message is required");

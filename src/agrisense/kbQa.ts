@@ -20,8 +20,8 @@ const MIN_SCORE = 0.3;
 const REFUSAL_TOKEN = "<<NO_ANSWER>>";
 
 const REFUSAL: Record<"bn" | "en", string> = {
-  bn: "এই প্রশ্নের উত্তর এখনো আমার জ্ঞানভাণ্ডারে (knowledge base) নেই, তাই আমি অনুমান করে উত্তর দেব না। জ্ঞানভাণ্ডারে থাকা কোনো ফসল, সার, রোগ-পোকা বা মৌসুম সম্পর্কে জিজ্ঞেস করুন।",
-  en: "I don't have that in my knowledge base yet, so I won't guess. Try asking about a crop, fertilizer, pest, or season the knowledge base covers.",
+  bn: "স্থানীয় বা কেন্দ্রীয় জ্ঞানভাণ্ডার এবং অনুমোদিত বাংলাদেশ সরকারি উৎসে এই তথ্যটি যাচাই করা যায়নি। অনুগ্রহ করে নিকটস্থ কৃষি সম্প্রসারণ অফিস বা স্থানীয় টেন্যান্ট প্রতিনিধির সঙ্গে যোগাযোগ করুন।",
+  en: "I couldn't verify this in your local knowledge base, the global knowledge base, or an approved Bangladesh government source. Please contact your nearby agricultural extension office or local tenant representative.",
 };
 
 export function refusalMessage(language?: string): string {
@@ -33,10 +33,10 @@ export function refusalMessage(language?: string): string {
 // engine — neither should be intercepted by KB Q&A.
 const PLANNING_INTENT = /(which|what|best|recommend|suggest)\b.{0,40}\b(crop|plant|grow|cultivat)|crop\s+(recommendation|ranking)|what\s+(should|can|to)\s+(i\s+)?(plant|grow)|কোন\s*ফসল|কী\s*চাষ|চাষ\s*কর|রোপণ|সুপারিশ/i;
 const SCENARIO_INTENT = /(what\s*if|scenario|re-?plan|recalculat|rainfall\s+(drop|fall)|budget\s+(cut|drop)|যদি|কমে\s*গেলে)/i;
-// "what should I do next?", "what's next?", "next step" — requests for the plan
-// itself, handled by the planning workflow, not KB Q&A.
-const ACTION_INTENT = /(what\s+(should|do|to|can)\s+(i\s+)?do|what('?s|s|\s+is)?\s+next|what\s+now|next\s+step|এখন\s*কী|কী\s*কর|পরবর্তী)/i;
-const QUESTION_CUE = /[?？]|^\s*(when|what|how|why|which|where|who|whose|should|can|could|would|will|is|are|does|do|did|has|have)\b|কখন|কবে|কীভাবে|কিভাবে|কেন|কোথায়|কত\b|কি\b|কী\b|\b(kobe|kokhon|kivabe|keno|kothay|koto)\b/i;
+// Only short, generic navigation requests belong to the planning workflow.
+// Do not match "...পাতায় দাগ... কী করব" / "...leaf spots, what should I do?".
+const ACTION_INTENT = /^\s*(what\s+(should|can)\s+i\s+do(?:\s+next)?|what('?s|s|\s+is)?\s+next|what\s+now|next\s+step|(?:এখন\s*)?(?:আমি\s*)?ক[িী]\s*কর(?:ব|বো)?|পরবর্তী\s*(?:ধাপ|কাজ)?)\s*[?？]?\s*$/i;
+const QUESTION_CUE = /[?？]|^\s*(when|what|how|why|which|where|who|whose|should|can|could|would|will|is|are|does|do|did|has|have)\b|\bwhat\s+should\s+i\s+do\b|কখন|কবে|কীভাবে|কিভাবে|কেন|কোথায়|কত(?=\s|[?？]|$)|কি(?=\s|[?？]|$)|কী(?=\s|[?？]|$)|\b(kobe|kokhon|kivabe|keno|kothay|koto)\b/i;
 
 /** True when the message is an informational question we should answer from the KB. */
 export function isKbQuestion(message: string): boolean {
@@ -76,7 +76,7 @@ export async function answerFromKb(input: {
   return { answered: true, message: citations ? `${answer}\n\n📚 ${citations}` : answer, evidence, hits };
 }
 
-function hitToEvidence(h: KbHit, i: number): RetrievedEvidence {
+export function hitToEvidence(h: KbHit, i: number): RetrievedEvidence {
   return {
     id: h.docKey ? `kb:${h.docKey}` : `kb:${i}`,
     source: "rag",
@@ -93,7 +93,7 @@ function hitToEvidence(h: KbHit, i: number): RetrievedEvidence {
  * or null when the model signals the sources don't cover it (→ caller refuses).
  * No key or API error degrades to the top verified snippet (still grounded).
  */
-async function generateGroundedAnswer(
+export async function generateGroundedAnswer(
   question: string,
   hits: KbHit[],
   language?: SupportedLanguage,
